@@ -10,7 +10,8 @@ import type { ContainerRecord } from '../types/containers'
 import type { ImportOrder, OrderReceptionState } from '../types/receptions'
 
 // Subcomponentes del nuevo flujo modular
-import { WarehouseSearchSelector } from './receptions/WarehouseSearchSelector'
+import { WarehouseSelectorBar } from './inventory/WarehouseSelectorBar'
+import type { Warehouse as InvWarehouse } from './inventory/types'
 import { OrderReceptionView } from './receptions/OrderReceptionView'
 import { ProductReceptionView } from './receptions/ProductReceptionView'
 import { ReceptionLiquidationView } from './receptions/ReceptionLiquidationView'
@@ -60,7 +61,7 @@ export function ReceptionsPage({
   })
 
   // 5. Filtro y búsqueda en lista de órdenes
-  const [orderFilter, setOrderFilter] = useState<'ALL' | 'PENDING' | 'RECEIVED'>('ALL')
+  const [orderFilter, setOrderFilter] = useState<'ALL' | 'PENDING' | 'RECEIVED'>('PENDING')
   const [searchOrderTerm, setSearchOrderTerm] = useState('')
 
 
@@ -142,54 +143,66 @@ export function ReceptionsPage({
     return list
   }, [orders, orderFilter, searchOrderTerm])
 
+  // La placa del camión sale del registro de contenedores (MOD-07 aún vive en el navegador)
+  const conPlaca = (state: OrderReceptionState): OrderReceptionState => {
+    const cont = activeContainers.find(
+      (c) =>
+        c.id_contenedor === state.id_contenedor_seleccionado ||
+        c.numero_contenedor.toUpperCase() === (state.numero_contenedor_seleccionado ?? '').toUpperCase()
+    )
+    return cont ? { ...state, placa_camion_seleccionado: cont.placa_camion } : state
+  }
+
+  // Vuelve a leer de la base el avance de la orden abierta
+  const recargarRecepcion = async (idOrden: number) => {
+    const state = await orderReceptionService.getOrderReceptionState(idOrden)
+    setReceptionState(conPlaca(state))
+    return state
+  }
+
   // Abrir recepción de una orden (Paso al Nivel 2)
   const handleOpenOrderReception = async (ord: ImportOrder) => {
     setErrorMsg(null)
+    setSuccessMsg(null)
     setSelectedOrderId(String(ord.id_orden))
     setSelectedProductId(null)
 
-    // Cargar o inicializar estado de recepción
-    const state = orderReceptionService.getOrderReceptionState(ord.id_orden, ord.snapshot_proyeccion)
-
-    // Si viene un initialContainerId desde MOD-07 y la orden no tenía contenedor confirmado, auto-asociarlo
-    if (initialContainerId && !state.contenedor_confirmado) {
-      const matched = activeContainers.find((c) => c.id_contenedor === initialContainerId)
-      if (matched) {
-        state.id_contenedor_seleccionado = matched.id_contenedor
-        state.numero_contenedor_seleccionado = matched.numero_contenedor
-        state.placa_camion_seleccionado = matched.placa_camion
-      }
+    let state: OrderReceptionState
+    try {
+      state = await orderReceptionService.getOrderReceptionState(ord.id_orden)
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo leer la recepción de la orden.')
+      return
     }
 
-    setReceptionState(state)
+    // Si se llegó desde Contenedores, ese contenedor queda preseleccionado (se vincula al confirmarlo)
+    if (initialContainerId && !state.contenedor_confirmado) {
+      state = { ...state, id_contenedor_seleccionado: initialContainerId }
+    }
+    setReceptionState(conPlaca(state))
 
-    // Cargar plan de paletizado de la orden (códigos separados)
+    // Plan de paletizado de la orden (tags reservados)
     try {
-      const plan = await packingListService.generateOrderPackingPlan(
-        ord,
-        selectedWarehouse?.prefijo_rfid || 'IMP'
-      )
+      const plan = await packingListService.generateOrderPackingPlan(ord, selectedWarehouse?.prefijo_rfid || 'IMP')
       setActivePackingPlan(plan)
-    } catch (e: any) {
+    } catch (e: unknown) {
       console.warn('Error loading packing plan:', e)
     }
 
     setViewMode('order_reception')
   }
 
-  // Guardar contenedor seleccionado para la orden
-  const handleSaveContainer = (containerId: number, containerNumber: string, truckPlate: string) => {
+  // Vincular el contenedor que se descarga (se guarda en la base)
+  const handleSaveContainer = async (containerId: number, containerNumber: string) => {
     if (!selectedOrder) return
-    const updated: OrderReceptionState = {
-      ...receptionState,
-      id_contenedor_seleccionado: containerId,
-      numero_contenedor_seleccionado: containerNumber,
-      placa_camion_seleccionado: truckPlate,
-      contenedor_confirmado: true
+    setErrorMsg(null)
+    try {
+      await orderReceptionService.linkContainer(selectedOrder.id_orden, containerNumber, containerId)
+      await recargarRecepcion(selectedOrder.id_orden)
+      setSuccessMsg(`Contenedor ${containerNumber} vinculado a la orden ${selectedOrder.numero_orden}.`)
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo vincular el contenedor.')
     }
-    setReceptionState(updated)
-    orderReceptionService.saveOrderReceptionState(selectedOrder.id_orden, updated, selectedOrder.numero_orden)
-    setSuccessMsg(`Contenedor [${containerNumber}] vinculado y fijado para la orden ${selectedOrder.numero_orden}.`)
   }
 
   // Seleccionar un producto para recepcionar (Paso al Nivel 3)
@@ -198,7 +211,7 @@ export function ReceptionsPage({
     setViewMode('product_reception')
   }
 
-  // Confirmar y registrar físicamente una paleta
+  // Registrar una paleta: la base valida y hace todo o nada; luego se relee el avance
   const handleConfirmPallet = async (payload: {
     uid_tag: string
     tipo: 'COMPLETO' | 'PUCHO'
@@ -206,27 +219,21 @@ export function ReceptionsPage({
     unidades: number
     codigo_barras?: string
   }) => {
-    if (!selectedOrder || !selectedWarehouse || !selectedOrderDetail || !selectedOrderDetail.producto) {
-      throw new Error('Faltan datos de la orden o producto para registrar la paleta.')
+    if (!selectedOrder || !selectedWarehouse || !selectedOrderDetail) {
+      throw new Error('Faltan datos de la orden o del producto para registrar la paleta.')
     }
 
-    const updatedState = await orderReceptionService.recordPalletReception({
+    const res = await orderReceptionService.recordPalletReception({
       id_orden: selectedOrder.id_orden,
-      numero_orden: selectedOrder.numero_orden,
       id_almacen: selectedWarehouse.id_almacen,
       id_producto: selectedOrderDetail.id_producto,
-      sku: selectedOrderDetail.producto.sku,
-      nombre: selectedOrderDetail.producto.nombre,
       uid_tag: payload.uid_tag,
       tipo: payload.tipo,
-      cajas: payload.cajas,
-      unidades: payload.unidades,
-      id_contenedor: receptionState.id_contenedor_seleccionado,
-      numero_contenedor: receptionState.numero_contenedor_seleccionado,
-      currentState: receptionState
+      cajas: payload.cajas
     })
 
-    setReceptionState(updatedState)
+    await recargarRecepcion(selectedOrder.id_orden)
+    return res
   }
 
   // Liquidación final de la orden
@@ -244,15 +251,13 @@ export function ReceptionsPage({
       observaciones,
       codigosALiberar,
       id_contenedor: receptionState.id_contenedor_seleccionado,
-      packingPlan: activePackingPlan,
-      currentState: receptionState
+      packingPlan: activePackingPlan
     })
 
     setSuccessMsg(
-      `Recepción de la orden ${selectedOrder.numero_orden} liquidada con éxito (Dictamen: ${dictamen}). Se liberaron ${codigosALiberar.length} códigos correlativos para futuras órdenes.`
+      `Orden ${selectedOrder.numero_orden} liquidada con dictamen ${dictamen.toLowerCase()}. Se liberaron ${codigosALiberar.length} ${codigosALiberar.length === 1 ? 'tag' : 'tags'} sin usar.`
     )
 
-    // Recargar órdenes
     await loadInitialData()
     setViewMode('orders_list')
     setSelectedOrderId('')
@@ -275,269 +280,170 @@ export function ReceptionsPage({
     }
   }
 
+  const pendientes = orders.filter((o) => o.estado === 'TRANSITO' || o.estado === 'BORRADOR')
+  const recibidas = orders.filter((o) => o.estado === 'RECIBIDA')
+  const ESTADO_ORDEN: Record<string, { label: string; tone: string }> = {
+    TRANSITO: { label: 'En tránsito', tone: 'is-warning' },
+    BORRADOR: { label: 'Borrador', tone: '' },
+    FALTA_APROBACION: { label: 'Falta aprobación', tone: '' },
+    RECIBIDA: { label: 'Recibida', tone: 'is-success' }
+  }
+  const fechaCorta = (f: string) => {
+    const d = new Date(f.length <= 10 ? `${f}T00:00:00` : f)
+    return Number.isNaN(d.getTime()) ? f : d.toLocaleDateString('es-PE', { day: 'numeric', month: 'short', year: 'numeric' })
+  }
+
   return (
-    <div className="workspace" style={{ padding: '24px 32px' }}>
-      {/* Mensajes de Alerta y Éxito */}
+    <section className="products-page rc-page">
       {errorMsg && (
-        <div
-          style={{
-            padding: '12px 16px',
-            borderRadius: '6px',
-            background: '#FDF2F0',
-            border: '1px solid var(--color-danger)',
-            color: 'var(--color-danger)',
-            fontSize: '13px',
-            marginBottom: '16px'
-          }}
-        >
-          {errorMsg}
+        <div className="notice-bar is-danger" role="alert">
+          <span>{errorMsg}</span>
+          <button type="button" className="notice-bar-close" onClick={() => setErrorMsg(null)}>
+            Cerrar
+          </button>
         </div>
       )}
-
       {successMsg && (
-        <div
-          style={{
-            padding: '12px 16px',
-            borderRadius: '6px',
-            background: '#EAF5ED',
-            border: '1px solid var(--color-success)',
-            color: 'var(--color-success)',
-            fontSize: '13px',
-            marginBottom: '16px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center'
-          }}
-        >
-          <span>✓ {successMsg}</span>
-          <button
-            type="button"
-            onClick={() => setSuccessMsg(null)}
-            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-success)', fontWeight: 700 }}
-          >
-            ✕
+        <div className="notice-bar is-success" role="status">
+          <span>{successMsg}</span>
+          <button type="button" className="notice-bar-close" onClick={() => setSuccessMsg(null)}>
+            Cerrar
           </button>
         </div>
       )}
 
-      {/* VISTA 1: Lista Principal de Órdenes de Importación */}
+      {/* VISTA 1: Lista de órdenes por recibir */}
       {viewMode === 'orders_list' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          {/* Cabecera Principal con Selector de Almacén Buscable */}
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: '16px',
-              paddingBottom: '16px',
-              borderBottom: '1px solid var(--color-border)'
-            }}
-          >
+        <>
+          <header className="page-head">
             <div>
-              <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-brand)' }}>
-                Módulo 04 · Recepciones tácticas en Operaciones
-              </span>
-              <h1 className="page-title" style={{ margin: '2px 0 0 0', fontSize: '24px', color: 'var(--color-brand-deep-text)' }}>
-                Órdenes de importación y embarques
-              </h1>
-              <p className="muted" style={{ margin: '2px 0 0 0', fontSize: '13px' }}>
-                Recepción de contenedores llegados al patio, conciliación física y asignación de códigos RFID.
+              <h1 className="page-title">Recepciones</h1>
+              <p className="page-lead">
+                Recibe la mercadería de cada orden: confirma el contenedor, registra las paletas con su tag y liquida la orden.
               </p>
             </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-              {/* Selector Inteligente de Almacén (Sin scroll horizontal) */}
-              <WarehouseSearchSelector
-                warehouses={warehouses}
-                selectedWarehouseId={selectedWarehouseId}
-                onSelectWarehouse={(id) => setSelectedWarehouseId(id)}
-              />
-
-              {onGoToOrders && (
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={onGoToOrders}
-                  title="Las órdenes se crean y aprueban en Órdenes y proyecciones"
-                >
+            {onGoToOrders && (
+              <div className="page-head-actions">
+                <button type="button" className="button secondary" onClick={onGoToOrders}>
                   Ver órdenes y proyecciones
                 </button>
-              )}
+              </div>
+            )}
+          </header>
+
+          {warehouses.length > 0 && (
+            <WarehouseSelectorBar
+              warehouses={warehouses as unknown as InvWarehouse[]}
+              selectedWarehouseId={selectedWarehouse?.id_almacen ?? null}
+              onSelectWarehouse={(id) => setSelectedWarehouseId(id)}
+            />
+          )}
+
+          {activeContainers.length > 0 && (
+            <p className="mi-alert is-warning rc-yard" role="status">
+              {activeContainers.length === 1
+                ? `El contenedor ${activeContainers[0].numero_contenedor} está en el patio.`
+                : `Hay ${activeContainers.length} contenedores en el patio: ${activeContainers.map((c) => c.numero_contenedor).join(', ')}.`}{' '}
+              Abre su orden con Recibir para vincularlo.
+            </p>
+          )}
+
+          <div className="mp-toolbar">
+            <input
+              type="search"
+              className="mp-search"
+              placeholder="Buscar por n.° de orden, proveedor o SKU"
+              value={searchOrderTerm}
+              onChange={(e) => setSearchOrderTerm(e.target.value)}
+              aria-label="Buscar orden"
+            />
+            <div className="mp-segmented" role="group" aria-label="Estado de la orden">
+              <button type="button" aria-pressed={orderFilter === 'PENDING'} onClick={() => setOrderFilter('PENDING')}>
+                Por recibir <span>{pendientes.length}</span>
+              </button>
+              <button type="button" aria-pressed={orderFilter === 'RECEIVED'} onClick={() => setOrderFilter('RECEIVED')}>
+                Recibidas <span>{recibidas.length}</span>
+              </button>
+              <button type="button" aria-pressed={orderFilter === 'ALL'} onClick={() => setOrderFilter('ALL')}>
+                Todas <span>{orders.length}</span>
+              </button>
             </div>
           </div>
 
-          {/* Barra de Filtros y Búsqueda */}
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: '12px'
-            }}
-          >
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-              <button
-                type="button"
-                className={`button ${orderFilter === 'ALL' ? 'primary' : 'secondary'} button-sm`}
-                onClick={() => setOrderFilter('ALL')}
-                style={{ fontSize: '13px' }}
-              >
-                Todas las órdenes ({orders.length})
-              </button>
-              <button
-                type="button"
-                className={`button ${orderFilter === 'PENDING' ? 'primary' : 'secondary'} button-sm`}
-                onClick={() => setOrderFilter('PENDING')}
-                style={{ fontSize: '13px' }}
-              >
-                En tránsito / Operaciones ({orders.filter((o) => o.estado === 'TRANSITO' || o.estado === 'BORRADOR').length})
-              </button>
-              <button
-                type="button"
-                className={`button ${orderFilter === 'RECEIVED' ? 'primary' : 'secondary'} button-sm`}
-                onClick={() => setOrderFilter('RECEIVED')}
-                style={{ fontSize: '13px' }}
-              >
-                Recibidas ({orders.filter((o) => o.estado === 'RECIBIDA').length})
-              </button>
+          {loading ? (
+            <p className="mp-state">Cargando órdenes…</p>
+          ) : filteredOrders.length === 0 ? (
+            <div className="mp-state mp-state-empty">
+              <p>
+                {searchOrderTerm.trim()
+                  ? 'Ninguna orden coincide con la búsqueda.'
+                  : orderFilter === 'PENDING'
+                    ? 'No hay órdenes por recibir. Las órdenes se crean y aprueban en Órdenes y proyecciones.'
+                    : 'No hay órdenes en este estado.'}
+              </p>
             </div>
-
-            <div style={{ width: '320px', maxWidth: '100%' }}>
-              <input
-                type="text"
-                placeholder="Buscar orden por N°, proveedor o SKU..."
-                value={searchOrderTerm}
-                onChange={(e) => setSearchOrderTerm(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '7px 12px',
-                  fontSize: '13px',
-                  borderRadius: '6px',
-                  border: '1px solid var(--color-border)',
-                  background: 'var(--color-surface)',
-                  boxSizing: 'border-box'
-                }}
-              />
-            </div>
-          </div>
-
-          {/* Tabla de Órdenes */}
-          <div className="table-wrap" style={{ margin: 0 }}>
-            {loading ? (
-              <div style={{ padding: '36px', textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-                Cargando órdenes de importación y embarques...
-              </div>
-            ) : filteredOrders.length === 0 ? (
-              <div style={{ padding: '36px', textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-                No se encontraron órdenes registradas para el filtro seleccionado.
-              </div>
-            ) : (
-              <table>
+          ) : (
+            <div className="table-wrap">
+              <table className="mp-table">
                 <thead>
                   <tr>
-                    <th>N° Orden</th>
-                    <th>Fecha de emisión</th>
-                    <th>Proveedor</th>
-                    <th>Contenedor</th>
-                    <th>Líneas de producto</th>
-                    <th>Estado</th>
-                    <th style={{ textAlign: 'center' }}>Acción</th>
+                    <th scope="col">Orden</th>
+                    <th scope="col">Emitida</th>
+                    <th scope="col">Contenido</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">
+                      <span className="visually-hidden">Acciones</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredOrders.map((ord) => (
-                    <tr key={ord.id_orden}>
-                      <td>
-                        <strong style={{ color: 'var(--color-brand-deep-text)', fontSize: '14px' }}>
-                          {ord.numero_orden}
-                        </strong>
-                      </td>
-                      <td>{ord.fecha_emision}</td>
-                      <td>{ord.proveedor?.nombre || ord.proveedor?.razon_social || 'Proveedor genérico'}</td>
-                      <td>
-                        <span
-                          style={{
-                            background: 'var(--color-canvas)',
-                            border: '1px solid var(--color-border)',
-                            padding: '2px 8px',
-                            borderRadius: '4px',
-                            fontSize: '12px',
-                            fontWeight: 600,
-                            color: 'var(--color-text-secondary)'
-                          }}
-                        >
-                          {ord.tipo_contenedor || '40FT'}
-                        </span>
-                      </td>
-                      <td>
-                        {ord.detalles && ord.detalles.length > 0 ? (
-                          <div style={{ fontSize: '13px' }}>
-                            {ord.detalles.length} producto(s) · {ord.detalles.reduce((acc, d) => acc + (Number(d.cantidad_pedida) || 0), 0).toLocaleString('es-PE')} unid
-                          </div>
-                        ) : (
-                          <span className="muted">Sin detalles</span>
-                        )}
-                      </td>
-                      <td>
-                        <span
-                          style={{
-                            background:
-                              ord.estado === 'RECIBIDA'
-                                ? '#EAF5ED'
-                                : ord.estado === 'TRANSITO'
-                                ? '#FDF6EC'
-                                : 'var(--color-canvas)',
-                            color:
-                              ord.estado === 'RECIBIDA'
-                                ? 'var(--color-success)'
-                                : ord.estado === 'TRANSITO'
-                                ? 'var(--color-warning)'
-                                : 'var(--color-text-secondary)',
-                            padding: '3px 8px',
-                            borderRadius: '4px',
-                            fontSize: '12px',
-                            fontWeight: 600,
-                            border: '1px solid var(--color-border)'
-                          }}
-                        >
-                          {ord.estado === 'RECIBIDA'
-                            ? 'Recibida en Operaciones'
-                            : ord.estado === 'TRANSITO'
-                            ? 'En tránsito'
-                            : 'Borrador'}
-                        </span>
-                      </td>
-                      <td style={{ textAlign: 'center' }}>
-                        <div style={{ display: 'inline-flex', gap: '8px', alignItems: 'center' }}>
+                  {filteredOrders.map((ord) => {
+                    const est = ESTADO_ORDEN[ord.estado] ?? { label: ord.estado, tone: '' }
+                    const lineas = ord.detalles?.length ?? 0
+                    const unidades = (ord.detalles ?? []).reduce((acc, d) => acc + (Number(d.cantidad_pedida) || 0), 0)
+                    return (
+                      <tr key={ord.id_orden}>
+                        <td>
+                          <span className="mp-main inv-name">{ord.numero_orden}</span>
+                          <span className="mp-sub">{ord.proveedor?.nombre || ord.proveedor?.razon_social || 'Sin proveedor'}</span>
+                        </td>
+                        <td className="mv-date">{fechaCorta(ord.fecha_emision)}</td>
+                        <td>
+                          {lineas > 0 ? (
+                            <>
+                              <span className="mp-main">
+                                {lineas} {lineas === 1 ? 'producto' : 'productos'}, {unidades.toLocaleString('es-PE')} unidades
+                              </span>
+                              <span className="mp-sub">Contenedor {ord.tipo_contenedor ?? 'sin definir'}</span>
+                            </>
+                          ) : (
+                            <span className="loc-warn">Sin productos</span>
+                          )}
+                        </td>
+                        <td>
+                          <span className={`pf-level ${est.tone}`}>{est.label}</span>
+                        </td>
+                        <td className="inv-actions rc-actions">
+                          <button type="button" className="btn-detail" onClick={() => handleOpenOrderReception(ord)}>
+                            {ord.estado === 'RECIBIDA' ? 'Ver recepción' : 'Recibir'}
+                          </button>
                           <button
                             type="button"
-                            className="button secondary button-sm"
+                            className="btn-detail"
                             onClick={() => handleOpenOrderPacking(ord)}
                             disabled={loadingPackingModal}
-                            title="Ver desglose de paletas esperadas y descargar rótulos"
                           >
-                            Packing / Rótulos
+                            Packing list
                           </button>
-                          <button
-                            type="button"
-                            className="button primary button-sm"
-                            onClick={() => handleOpenOrderReception(ord)}
-                            style={{ fontWeight: 600, padding: '6px 14px' }}
-                          >
-                            {ord.estado === 'RECIBIDA' ? 'Ver recepción' : 'Recepcionar'}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
-            )}
-          </div>
-        </div>
+            </div>
+          )}
+        </>
       )}
 
       {/* VISTA 2: Vista de la Orden con Compuerta de Contenedor */}
@@ -580,72 +486,81 @@ export function ReceptionsPage({
         />
       )}
 
-      {/* MODAL 2: Visor de Packing List y Rótulos */}
+      {/* Packing list de la orden */}
       {orderPackingModal && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true">
-          <div className="modal-card" style={{ maxWidth: '820px', width: '92%', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
-            <div className="modal-header">
-              <div>
-                <h2 className="modal-title" style={{ margin: 0, fontSize: '18px', color: 'var(--color-brand-deep-text)' }}>
-                  Packing list oficial: {orderPackingModal.numero_orden}
+        <div className="modal-overlay" onClick={() => setOrderPackingModal(null)}>
+          <div
+            className="modal-window pf-window rc-packing"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rc-packing-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <header className="pf-head">
+              <div className="pf-head-main">
+                <h2 id="rc-packing-title" className="pf-title">
+                  Packing list de {orderPackingModal.numero_orden}
                 </h2>
-                <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                  Proveedor: {orderPackingModal.proveedor} · Contenedor: {orderPackingModal.contenedor} · Total bultos: {orderPackingModal.total_bultos_previstos}
-                </span>
+                <ul className="pf-meta">
+                  <li>{orderPackingModal.proveedor}</li>
+                  <li>Contenedor {orderPackingModal.contenedor}</li>
+                  <li>{Number(orderPackingModal.total_bultos_previstos).toLocaleString('es-PE')} bultos previstos</li>
+                </ul>
               </div>
-              <button type="button" className="modal-close-btn" onClick={() => setOrderPackingModal(null)}>
-                ✕
+              <button type="button" className="button secondary button-sm" onClick={() => setOrderPackingModal(null)}>
+                Cerrar
               </button>
-            </div>
+            </header>
 
-            <div style={{ flex: 1, overflowY: 'auto', padding: '16px 0' }}>
-              <div className="table-wrap" style={{ margin: 0 }}>
-                <table>
+            <section className="pf-section">
+              <div className="table-wrap">
+                <table className="mp-table">
                   <thead>
                     <tr>
-                      <th>#</th>
-                      <th>SKU</th>
-                      <th>Descripción</th>
-                      <th style={{ textAlign: 'right' }}>Unid. pedidas</th>
-                      <th style={{ textAlign: 'right' }}>Cajas</th>
-                      <th style={{ textAlign: 'right' }}>Paletas compl.</th>
-                      <th style={{ textAlign: 'right' }}>Pucho</th>
+                      <th scope="col">Producto</th>
+                      <th scope="col" className="num-col">
+                        Unidades
+                      </th>
+                      <th scope="col" className="num-col">
+                        Cajas
+                      </th>
+                      <th scope="col" className="num-col">
+                        Paletas completas
+                      </th>
+                      <th scope="col" className="num-col">
+                        Pucho
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
                     {orderPackingModal.productos.map((p, idx) => (
                       <tr key={idx}>
-                        <td>{idx + 1}</td>
                         <td>
-                          <strong>{p.sku}</strong>
+                          <span className="mp-main inv-name">{p.nombre}</span>
+                          <span className="mp-sub">{p.sku}</span>
                         </td>
-                        <td>{p.nombre}</td>
-                        <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>{p.cantidad_pedida.toLocaleString('es-PE')}</td>
-                        <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>{p.cajas_totales}</td>
-                        <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>{p.paletas_completas}</td>
-                        <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>{p.cajas_pucho > 0 ? `${p.cajas_pucho} cajas` : '-'}</td>
+                        <td className="num-col">{p.cantidad_pedida.toLocaleString('es-PE')}</td>
+                        <td className="num-col">{p.cajas_totales.toLocaleString('es-PE')}</td>
+                        <td className="num-col">{p.paletas_completas}</td>
+                        <td className="num-col">{p.cajas_pucho > 0 ? `${p.cajas_pucho} cajas` : 'No'}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '16px', borderTop: '1px solid var(--color-border)' }}>
-              <button
-                type="button"
-                className="button secondary"
-                onClick={() => packingListService.exportPackingListToExcel(orderPackingModal)}
-              >
-                Descargar Excel con rótulos (.xlsx)
-              </button>
-              <button type="button" className="button primary" onClick={() => setOrderPackingModal(null)}>
-                Cerrar
-              </button>
-            </div>
+              <div>
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => packingListService.exportPackingListToExcel(orderPackingModal)}
+                >
+                  Descargar Excel con rótulos
+                </button>
+              </div>
+            </section>
           </div>
         </div>
       )}
-    </div>
+    </section>
   )
 }

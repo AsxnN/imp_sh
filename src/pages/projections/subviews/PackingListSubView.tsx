@@ -85,6 +85,7 @@ export function PackingListSubView({ plan, onBack, onOpenReceptions }: PackingLi
   const [copiado, setCopiado] = useState<string | null>(null)
   const [sticker, setSticker] = useState<PalletStickerData | null>(null)
   const [consolidaciones, setConsolidaciones] = useState<PuchoConsolidationItem[]>([])
+  const [limite, setLimite] = useState(50)
 
   useEffect(() => {
     let vivo = true
@@ -143,143 +144,156 @@ export function PackingListSubView({ plan, onBack, onOpenReceptions }: PackingLi
 
   const contenedor = CONTENEDOR_LABEL[plan.contenedor] ?? plan.contenedor
   const atenciones = sinRegla.length + consolidaciones.length
+  const nCompletas = plan.etiquetas_bultos.filter((t) => t.tipo !== 'PUCHO').length
+  const nPuchos = plan.etiquetas_bultos.length - nCompletas
+  const reservaLibres = plan.etiquetas_reserva.filter((r) => !r.liberado).length
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      {/* Encabezado */}
-      <header className="page-heading" style={{ flexWrap: 'wrap' }}>
-        <div>
-          <button type="button" className="link-back no-print" onClick={onBack} style={{ padding: 0, marginBottom: '8px' }}>
-            ← Volver a la orden
-          </button>
-          <p className="eyebrow">Orden {plan.numero_orden} · Fase 4 de 8</p>
-          <h1 style={{ margin: '0 0 6px', fontSize: '30px', fontFamily: 'var(--font-display)', fontWeight: 600, color: 'var(--color-brand-deep-text)' }}>
-            Packing list
-          </h1>
-          <p className="muted" style={{ margin: 0 }}>
-            {plan.proveedor} · {contenedor} · emitida el {plan.fecha_emision} · llega al almacén <strong>{plan.prefijo_almacen}</strong>
-          </p>
-        </div>
+    <section className="mx-view pk-view" aria-labelledby="pk-title">
+      <button type="button" className="link-back no-print" onClick={onBack}>
+        Volver a la orden
+      </button>
 
-        <div className="no-print" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+      <header className="page-head">
+        <div>
+          <h1 id="pk-title" className="page-title">
+            Packing list de {plan.numero_orden}
+          </h1>
+          <ul className="pf-meta">
+            <li>{plan.proveedor}</li>
+            <li>Contenedor {contenedor}</li>
+            <li>Emitida el {plan.fecha_emision}</li>
+            <li>
+              Llega al almacén <strong>{plan.prefijo_almacen}</strong>
+            </li>
+          </ul>
+        </div>
+        <div className="page-head-actions no-print">
           {onOpenReceptions && (
             <button type="button" className="button secondary" onClick={onOpenReceptions}>
-              Ir a recepciones
+              Ver en Recepciones
             </button>
           )}
           <button type="button" className="button secondary" onClick={() => window.print()}>
             Imprimir
           </button>
-          <button type="button" className="button primary" onClick={() => packingListService.exportPackingListToExcel(plan)}>
+          <button type="button" className="button" onClick={() => packingListService.exportPackingListToExcel(plan)}>
             Descargar Excel
           </button>
         </div>
       </header>
 
-      {/* Indicadores */}
-      <section className="indicator-strip" aria-label="Resumen del embarque">
-        <div className="indicator-card">
-          <span className="indicator-label">Unidades</span>
-          <span className="indicator-value">{fmt(plan.total_unidades)}</span>
-          <span className="indicator-context">
+      {/* Indicadores del embarque */}
+      <dl className="kpi-strip" aria-label="Resumen del embarque">
+        <div className="kpi">
+          <dt className="kpi-label">Unidades</dt>
+          <dd className="kpi-value">{fmt(plan.total_unidades)}</dd>
+          <dd className="kpi-context">
             {plan.productos.length} {plan.productos.length === 1 ? 'producto' : 'productos'}
-            {plan.peso_total_kg ? ` · ${fmt(Math.round(plan.peso_total_kg))} kg aprox.` : ''}
-          </span>
+            {plan.peso_total_kg ? `, unos ${fmt(Math.round(plan.peso_total_kg))} kg` : ''}
+          </dd>
         </div>
-        <div className="indicator-card">
-          <span className="indicator-label">Paletas a recibir</span>
-          <span className="indicator-value">{fmt(plan.total_bultos_previstos)}</span>
-          <span className="indicator-context">
-            {plan.total_paletas_completas} completas · {plan.total_puchos} {plan.total_puchos === 1 ? 'pucho' : 'puchos'}
-          </span>
+        <div className="kpi">
+          <dt className="kpi-label">Paletas a recibir</dt>
+          <dd className="kpi-value">{fmt(plan.total_bultos_previstos)}</dd>
+          <dd className="kpi-context">
+            {fmt(plan.total_paletas_completas)} completas
+            {plan.total_puchos > 0
+              ? ` y ${fmt(plan.total_puchos)} ${plan.total_puchos === 1 ? 'pucho' : 'puchos'}`
+              : ', sin puchos'}
+          </dd>
         </div>
-        <div className="indicator-card">
-          <span className="indicator-label">Cajas sin paletizar</span>
-          <span className="indicator-value">{fmt(totalCajasSueltas)}</span>
-          <span className="indicator-context">Productos que se controlan por caja</span>
+        <div className="kpi">
+          <dt className="kpi-label">Sin paletizar</dt>
+          <dd className="kpi-value">{fmt(totalCajasSueltas)}</dd>
+          <dd className="kpi-context">
+            {totalCajasSueltas === 0 && totalSeries === 0
+              ? 'Todo llega en paletas'
+              : `${totalCajasSueltas === 1 ? 'Caja que se cuenta' : 'Cajas que se cuentan'}${
+                  totalSeries > 0 ? ` y ${fmt(totalSeries)} ${totalSeries === 1 ? 'equipo' : 'equipos'} con serie` : ''
+                }`}
+          </dd>
         </div>
-        <div className="indicator-card">
-          <span className="indicator-label">Equipos con serie</span>
-          <span className="indicator-value">{fmt(totalSeries)}</span>
-          <span className="indicator-context">Se registra la serie al recibir</span>
+        <div className="kpi">
+          <dt className="kpi-label">Códigos reservados</dt>
+          <dd className="kpi-value">{fmt(totalCodigos)}</dd>
+          <dd className="kpi-context">
+            {fmt(plan.etiquetas_bultos.length)} de paleta y {fmt(plan.etiquetas_reserva.length)} de contingencia
+          </dd>
         </div>
-        <div className="indicator-card">
-          <span className="indicator-label">Códigos reservados</span>
-          <span className="indicator-value">{fmt(totalCodigos)}</span>
-          <span className="indicator-context">
-            {plan.etiquetas_bultos.length} de paleta + {plan.etiquetas_reserva.length} de contingencia
-          </span>
-        </div>
-      </section>
+      </dl>
 
       {/* Atención requerida */}
       {atenciones > 0 && (
-        <section className="attention-panel" aria-label="Atención requerida">
-          <div className="attention-panel-header">
-            <h2 style={{ margin: 0, fontSize: '20px', fontFamily: 'var(--font-display)', fontWeight: 600 }}>Atención requerida</h2>
-            <span className="muted">{atenciones} {atenciones === 1 ? 'punto' : 'puntos'}</span>
+        <section className="mi-step pk-attn" aria-labelledby="pk-attn-title">
+          <div className="mi-step-head">
+            <h2 id="pk-attn-title" className="mi-step-title">
+              Atención requerida
+            </h2>
+            <span className="pf-level is-warning">
+              {atenciones} {atenciones === 1 ? 'punto por revisar' : 'puntos por revisar'}
+            </span>
           </div>
-          <div className="attention-list">
+          <ul className="pk-attn-list">
             {sinRegla.map((p) => (
-              <div key={`regla-${p.id_producto}-${p.nombre}`} className="attention-item" style={{ borderLeft: '3px solid var(--color-danger)' }}>
-                <div className="attention-item-content">
-                  <span className="attention-item-module">Falta regla de empaque</span>
-                  <span className="attention-item-desc">
-                    <strong>{p.nombre}</strong> no tiene {modoDe(p) === 'PICKING_CAJA' ? 'unidades por caja' : 'unidades por empaque ni empaques por paleta'}.
-                    No se le asignaron códigos de paleta. Complétala en Maestros y empaque.
-                  </span>
-                </div>
-              </div>
+              <li key={`regla-${p.id_producto}-${p.nombre}`} className="mi-alert is-danger">
+                <strong>Falta la regla de empaque de {p.nombre}.</strong> No tiene{' '}
+                {modoDe(p) === 'PICKING_CAJA' ? 'unidades por caja' : 'unidades por empaque ni empaques por paleta'}, así
+                que no recibió códigos de paleta. Complétala en Maestros y empaque.
+              </li>
             ))}
-            {consolidaciones.map((c) => (
-              <div key={`pucho-${c.id_producto}`} className="attention-item" style={{ borderLeft: '3px solid var(--color-warning)' }}>
-                <div className="attention-item-content">
-                  <span className="attention-item-module">
-                    Unir pucho · {c.titulo_caso} ({c.badge_texto})
-                  </span>
-                  <span className="attention-item-desc">
-                    <strong>{c.nombre}</strong>: ya hay un pucho de {c.cajas_existentes} cajas en {c.ubicacion_existente} ({c.tag_existente}). {c.instruccion}
-                  </span>
-                </div>
-              </div>
+            {consolidaciones.map((c, i) => (
+              <li key={`pucho-${c.id_producto}-${i}`} className="mi-alert is-warning">
+                <strong>
+                  Unir pucho de {c.nombre} ({c.titulo_caso}).
+                </strong>{' '}
+                Ya hay un pucho de {c.cajas_existentes} cajas en {c.ubicacion_existente} con el código{' '}
+                {c.tag_existente}. {c.instruccion}
+              </li>
             ))}
-          </div>
+          </ul>
         </section>
       )}
 
-      {/* Pestañas */}
-      <nav className="module-tabs no-print" aria-label="Secciones del packing list">
-        <button type="button" className={pestana === 'productos' ? 'active' : ''} onClick={() => setPestana('productos')}>
-          Por producto ({plan.productos.length})
+      {/* Secciones */}
+      <div className="mp-segmented no-print" role="group" aria-label="Secciones del packing list">
+        <button type="button" aria-pressed={pestana === 'productos'} onClick={() => setPestana('productos')}>
+          Por producto <span>{plan.productos.length}</span>
         </button>
-        <button type="button" className={pestana === 'codigos' ? 'active' : ''} onClick={() => setPestana('codigos')}>
-          Códigos de paleta ({plan.etiquetas_bultos.length})
+        <button type="button" aria-pressed={pestana === 'codigos'} onClick={() => setPestana('codigos')}>
+          Códigos de paleta <span>{plan.etiquetas_bultos.length}</span>
         </button>
-        <button type="button" className={pestana === 'contingencia' ? 'active' : ''} onClick={() => setPestana('contingencia')}>
-          Contingencia ({plan.etiquetas_reserva.length})
+        <button type="button" aria-pressed={pestana === 'contingencia'} onClick={() => setPestana('contingencia')}>
+          Contingencia <span>{plan.etiquetas_reserva.length}</span>
         </button>
-      </nav>
+      </div>
 
       {/* Por producto */}
       {pestana === 'productos' && (
-        <section className="panel" aria-label="Desglose por producto">
-          <div style={{ marginBottom: '14px' }}>
-            <h2 style={{ margin: 0, fontSize: '20px', fontFamily: 'var(--font-display)', fontWeight: 600 }}>Cómo llega cada producto</h2>
-            <p className="muted" style={{ margin: '4px 0 0' }}>
-              Calculado con la regla de empaque del catálogo. Solo las paletas llevan tag RFID; lo que va por caja se cuenta y la maquinaria se identifica por su serie.
+        <section className="pk-section" aria-labelledby="pk-prod-title">
+          <div>
+            <h2 id="pk-prod-title" className="mi-step-title">
+              Cómo llega cada producto
+            </h2>
+            <p className="rc-step-text">
+              Calculado con la regla de empaque del catálogo. Solo las paletas llevan tag RFID; lo que va por caja se
+              cuenta y los equipos se identifican por su serie.
             </p>
           </div>
           <div className="table-wrap">
-            <table>
+            <table className="mp-table pk-table">
               <thead>
                 <tr>
-                  <th>Producto</th>
-                  <th>Modo</th>
-                  <th className="num-col">Unidades</th>
-                  <th>Empaque</th>
-                  <th>Llega como</th>
-                  <th className="num-col">Paletas</th>
-                  <th>Códigos de paleta</th>
+                  <th scope="col">Producto</th>
+                  <th scope="col" className="num-col">
+                    Unidades
+                  </th>
+                  <th scope="col">Empaque</th>
+                  <th scope="col">Llega como</th>
+                  <th scope="col" className="num-col">
+                    Paletas
+                  </th>
+                  <th scope="col">Códigos de paleta</th>
                 </tr>
               </thead>
               <tbody>
@@ -290,36 +304,35 @@ export function PackingListSubView({ plan, onBack, onOpenReceptions }: PackingLi
                   return (
                     <tr key={`${p.id_producto}-${i}`}>
                       <td>
-                        <div style={{ fontWeight: 600 }}>{p.nombre}</div>
-                        <div className="muted" style={{ fontSize: '13px' }}>SKU {p.sku}</div>
+                        <div className="mp-main">{p.nombre}</div>
+                        <div className="mp-sub">
+                          SKU {p.sku}, {MODO_LABEL[modo].toLowerCase()}
+                        </div>
+                      </td>
+                      <td className="num-col pk-strong">{fmt(p.cantidad_pedida)}</td>
+                      <td className="pk-muted">
+                        {modo === 'SERIALIZADO'
+                          ? '1 unidad, 1 serie'
+                          : p.sin_regla && !p.unidades_por_caja
+                            ? 'Sin regla'
+                            : modo === 'PICKING_CAJA'
+                              ? `${fmt(p.unidades_por_caja)} u por ${empaque(p, 1)}`
+                              : p.sin_regla
+                                ? `${fmt(p.unidades_por_caja)} u por ${empaque(p, 1)}, sin paleta definida`
+                                : `${fmt(p.unidades_por_caja)} u por ${empaque(p, 1)}, ${p.cajas_por_paleta} ${empaque(p, p.cajas_por_paleta)} por paleta`}
                       </td>
                       <td>
-                        <span className="modo-pill">{MODO_LABEL[modo]}</span>
+                        {p.sin_regla ? <span className="pf-level is-danger">{desglose(p)}</span> : desglose(p)}
+                        {consol && <div className="pk-consol">Unir con el pucho {consol.tag_existente}</div>}
                       </td>
-                      <td className="num-col" style={{ fontWeight: 600 }}>{fmt(p.cantidad_pedida)}</td>
-                      <td className="muted" style={{ fontSize: '14px' }}>
-                        {modo === 'SERIALIZADO'
-                          ? '1 unidad = 1 serie'
-                          : p.sin_regla && !p.unidades_por_caja
-                          ? 'Sin regla'
-                          : modo === 'PICKING_CAJA'
-                          ? `${fmt(p.unidades_por_caja)} u por ${empaque(p, 1)}`
-                          : p.sin_regla
-                          ? `${fmt(p.unidades_por_caja)} u por ${empaque(p, 1)} · sin paleta definida`
-                          : `${fmt(p.unidades_por_caja)} u por ${empaque(p, 1)} · ${p.cajas_por_paleta} ${empaque(p, p.cajas_por_paleta)} por paleta`}
-                      </td>
-                      <td style={{ color: p.sin_regla ? 'var(--color-danger)' : undefined }}>
-                        {desglose(p)}
-                        {consol && (
-                          <div style={{ fontSize: '13px', color: 'var(--color-warning)', fontWeight: 600 }}>Unir con pucho {consol.tag_existente}</div>
-                        )}
-                      </td>
-                      <td className="num-col" style={{ fontWeight: 600 }}>{modo === 'PALETIZADO' ? p.total_bultos : '—'}</td>
-                      <td style={{ fontSize: '14px' }}>
+                      <td className="num-col pk-strong">{modo === 'PALETIZADO' ? fmt(p.total_bultos) : '—'}</td>
+                      <td>
                         {codigos.length > 0 ? (
-                          <span title={codigos.join(', ')}>{rangosDeCodigos(codigos).join(', ')}</span>
+                          <span className="pk-codes" title={codigos.join(', ')}>
+                            {rangosDeCodigos(codigos).join(', ')}
+                          </span>
                         ) : (
-                          <span className="muted">{modo === 'PALETIZADO' ? '—' : 'No lleva'}</span>
+                          <span className="mp-sub">{modo === 'PALETIZADO' ? '—' : 'No lleva'}</span>
                         )}
                       </td>
                     </tr>
@@ -327,14 +340,15 @@ export function PackingListSubView({ plan, onBack, onOpenReceptions }: PackingLi
                 })}
               </tbody>
               <tfoot>
-                <tr style={{ fontWeight: 700 }}>
-                  <td colSpan={2}>Total</td>
+                <tr className="pk-total">
+                  <th scope="row">Total</th>
                   <td className="num-col">{fmt(plan.total_unidades)}</td>
                   <td />
-                  <td className="muted" style={{ fontWeight: 500 }}>
-                    {plan.total_paletas_completas} completas · {plan.total_puchos} puchos · {fmt(totalCajasSueltas)} cajas · {fmt(totalSeries)} series
+                  <td className="pk-muted">
+                    {fmt(plan.total_paletas_completas)} completas, {fmt(plan.total_puchos)} puchos,{' '}
+                    {fmt(totalCajasSueltas)} cajas y {fmt(totalSeries)} series
                   </td>
-                  <td className="num-col">{plan.total_bultos_previstos}</td>
+                  <td className="num-col">{fmt(plan.total_bultos_previstos)}</td>
                   <td />
                 </tr>
               </tfoot>
@@ -345,133 +359,189 @@ export function PackingListSubView({ plan, onBack, onOpenReceptions }: PackingLi
 
       {/* Códigos de paleta */}
       {pestana === 'codigos' && (
-        <section className="panel" aria-label="Códigos de paleta">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: '12px', flexWrap: 'wrap', marginBottom: '14px' }}>
-            <div>
-              <h2 style={{ margin: 0, fontSize: '20px', fontFamily: 'var(--font-display)', fontWeight: 600 }}>Códigos de paleta</h2>
-              <p className="muted" style={{ margin: '4px 0 0' }}>
-                Reservados para esta orden. En Operaciones cada paleta recibe su tag RFID con este código.
-              </p>
-            </div>
-            <div className="no-print" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              <input
-                type="search"
-                value={busqueda}
-                onChange={(e) => setBusqueda(e.target.value)}
-                placeholder="Buscar código o producto"
-                aria-label="Buscar código o producto"
-                style={{ minWidth: '220px' }}
-              />
-              <select value={filtroTipo} onChange={(e) => setFiltroTipo(e.target.value as FiltroTipo)} aria-label="Tipo de paleta">
-                <option value="TODOS">Todas las paletas</option>
-                <option value="COMPLETO">Solo completas</option>
-                <option value="PUCHO">Solo puchos</option>
-              </select>
-              <button
-                type="button"
-                className="button secondary"
-                disabled={plan.etiquetas_bultos.length === 0}
-                onClick={() => copiar(plan.etiquetas_bultos.map((t) => t.uid_tag).join('\n'), '__todos')}
-              >
-                {copiado === '__todos' ? 'Copiados' : 'Copiar todos'}
-              </button>
-            </div>
+        <section className="pk-section" aria-labelledby="pk-cod-title">
+          <div>
+            <h2 id="pk-cod-title" className="mi-step-title">
+              Códigos de paleta
+            </h2>
+            <p className="rc-step-text">
+              Reservados para esta orden. Al recibir, cada paleta se rotula con su código y queda ligada a la orden.
+            </p>
           </div>
 
           {plan.etiquetas_bultos.length === 0 ? (
-            <p className="muted" style={{ padding: '20px', textAlign: 'center' }}>
+            <p className="mp-state mp-state-empty">
               Esta orden no tiene productos paletizados, así que no lleva códigos de paleta.
             </p>
           ) : (
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th className="num-col">N°</th>
-                    <th>Código</th>
-                    <th>Tipo</th>
-                    <th>Producto</th>
-                    <th className="num-col">Empaques</th>
-                    <th className="num-col">Unidades</th>
-                    <th className="no-print">Acciones</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {codigosFiltrados.length === 0 ? (
+            <>
+              <div className="mp-toolbar no-print">
+                <input
+                  type="search"
+                  className="mp-search"
+                  value={busqueda}
+                  onChange={(e) => {
+                    setBusqueda(e.target.value)
+                    setLimite(50)
+                  }}
+                  placeholder="Buscar código, SKU o producto"
+                  aria-label="Buscar código, SKU o producto"
+                />
+                <div className="mp-segmented" role="group" aria-label="Tipo de paleta">
+                  <button type="button" aria-pressed={filtroTipo === 'TODOS'} onClick={() => {
+                      setFiltroTipo('TODOS')
+                      setLimite(50)
+                    }}>
+                    Todas <span>{plan.etiquetas_bultos.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={filtroTipo === 'COMPLETO'}
+                    onClick={() => {
+                      setFiltroTipo('COMPLETO')
+                      setLimite(50)
+                    }}
+                  >
+                    Completas <span>{nCompletas}</span>
+                  </button>
+                  <button type="button" aria-pressed={filtroTipo === 'PUCHO'} onClick={() => {
+                      setFiltroTipo('PUCHO')
+                      setLimite(50)
+                    }}>
+                    Puchos <span>{nPuchos}</span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="btn-detail"
+                  onClick={() => copiar(plan.etiquetas_bultos.map((t) => t.uid_tag).join('\n'), '__todos')}
+                >
+                  {copiado === '__todos' ? `${plan.etiquetas_bultos.length} códigos copiados` : 'Copiar todos los códigos'}
+                </button>
+              </div>
+
+              <div className="table-wrap">
+                <table className="mp-table pk-table">
+                  <thead>
                     <tr>
-                      <td colSpan={7} className="muted" style={{ textAlign: 'center', padding: '24px' }}>
-                        No hay códigos que coincidan con la búsqueda.
-                      </td>
+                      <th scope="col" className="num-col">
+                        N.°
+                      </th>
+                      <th scope="col">Código</th>
+                      <th scope="col">Tipo</th>
+                      <th scope="col">Producto</th>
+                      <th scope="col" className="num-col">
+                        Empaques
+                      </th>
+                      <th scope="col" className="num-col">
+                        Unidades
+                      </th>
+                      <th scope="col" className="no-print">
+                        <span className="visually-hidden">Acciones</span>
+                      </th>
                     </tr>
-                  ) : (
-                    codigosFiltrados.map((t) => (
-                      <tr key={t.uid_tag}>
-                        <td className="num-col muted">{t.bulto_numero}</td>
-                        <td style={{ fontWeight: 700, color: 'var(--color-brand)' }}>{t.uid_tag}</td>
-                        <td>
-                          {t.tipo === 'PUCHO' ? (
-                            <span style={{ color: 'var(--color-warning)', fontWeight: 600 }}>Pucho</span>
-                          ) : (
-                            'Completa'
-                          )}
-                        </td>
-                        <td>
-                          {t.nombre}
-                          <div className="muted" style={{ fontSize: '13px' }}>SKU {t.sku}</div>
-                        </td>
-                        <td className="num-col">{fmt(t.cajas)}</td>
-                        <td className="num-col">{fmt(t.unidades)}</td>
-                        <td className="no-print">
-                          <div style={{ display: 'flex', gap: '6px' }}>
-                            <button type="button" className="button secondary button-sm" onClick={() => copiar(t.uid_tag, t.uid_tag)}>
-                              {copiado === t.uid_tag ? 'Copiado' : 'Copiar'}
-                            </button>
-                            <button type="button" className="button secondary button-sm" onClick={() => abrirSticker(t)}>
-                              Etiqueta
-                            </button>
-                          </div>
+                  </thead>
+                  <tbody>
+                    {codigosFiltrados.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="mp-state">
+                          Ningún código coincide con «{busqueda.trim() || 'el filtro'}».
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+                    ) : (
+                      codigosFiltrados.slice(0, limite).map((t) => (
+                        <tr key={t.uid_tag}>
+                          <td className="num-col pk-muted">{t.bulto_numero}</td>
+                          <td className="pk-code">{t.uid_tag}</td>
+                          <td>
+                            {t.tipo === 'PUCHO' ? (
+                              <span className="pf-level is-warning">Pucho</span>
+                            ) : (
+                              <span className="pf-level is-brand">Completa</span>
+                            )}
+                          </td>
+                          <td>
+                            <div className="mp-main">{t.nombre}</div>
+                            <div className="mp-sub">SKU {t.sku}</div>
+                          </td>
+                          <td className="num-col">{fmt(t.cajas)}</td>
+                          <td className="num-col">{fmt(t.unidades)}</td>
+                          <td className="no-print">
+                            <div className="pk-actions">
+                              <button type="button" className="btn-detail" onClick={() => copiar(t.uid_tag, t.uid_tag)}>
+                                {copiado === t.uid_tag ? 'Copiado' : 'Copiar'}
+                              </button>
+                              <button type="button" className="btn-detail" onClick={() => abrirSticker(t)}>
+                                Ver etiqueta
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              {codigosFiltrados.length > limite && (
+                <div className="pk-more no-print">
+                  <span className="pk-muted">
+                    Mostrando {fmt(limite)} de {fmt(codigosFiltrados.length)} códigos
+                  </span>
+                  <button type="button" className="button secondary" onClick={() => setLimite((n) => n + 100)}>
+                    Mostrar {fmt(Math.min(100, codigosFiltrados.length - limite))} más
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </section>
       )}
 
       {/* Contingencia */}
       {pestana === 'contingencia' && (
-        <section className="panel" aria-label="Códigos de contingencia">
-          <h2 style={{ margin: 0, fontSize: '20px', fontFamily: 'var(--font-display)', fontWeight: 600 }}>Códigos de contingencia</h2>
-          <p className="muted" style={{ margin: '4px 0 14px', maxWidth: '760px' }}>
-            Si en Operaciones aparece una paleta que no estaba prevista, se rotula con uno de estos códigos para no detener la descarga.
-            Solo se pueden usar cuando el producto ya agotó su lote de códigos separados. Los que no se usen se liberan al liquidar la recepción.
+        <section className="mi-step" aria-labelledby="pk-res-title">
+          <div className="mi-step-head">
+            <h2 id="pk-res-title" className="mi-step-title">
+              Códigos de contingencia
+            </h2>
+            {plan.etiquetas_reserva.length > 0 && (
+              <span className="pf-level is-brand">
+                {reservaLibres} de {plan.etiquetas_reserva.length} disponibles
+              </span>
+            )}
+          </div>
+          <p className="rc-step-text">
+            Si en la descarga aparece una paleta que no estaba prevista, se rotula con uno de estos códigos para no
+            detenerla. Solo se usan cuando el producto ya agotó sus propios códigos; los que sobren se liberan al
+            liquidar la recepción.
           </p>
           {plan.etiquetas_reserva.length === 0 ? (
-            <p className="muted">Esta orden no reservó códigos de contingencia porque no tiene productos paletizados.</p>
+            <p className="mp-state mp-state-empty">
+              Esta orden no reservó códigos de contingencia porque no tiene productos paletizados.
+            </p>
           ) : (
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <ul className="pk-chips">
               {plan.etiquetas_reserva.map((r) => (
-                <button
-                  key={r.uid_tag}
-                  type="button"
-                  className="button secondary"
-                  onClick={() => copiar(r.uid_tag, r.uid_tag)}
-                  title="Copiar código"
-                  style={{ fontWeight: 700, borderStyle: 'dashed', opacity: r.liberado ? 0.5 : 1 }}
-                >
-                  {r.uid_tag}
-                  {copiado === r.uid_tag ? ' · copiado' : r.liberado ? ' · liberado' : ''}
-                </button>
+                <li key={r.uid_tag}>
+                  <button
+                    type="button"
+                    className={`pk-chip${r.liberado ? ' is-free' : ''}`}
+                    onClick={() => copiar(r.uid_tag, r.uid_tag)}
+                    aria-label={`Copiar ${r.uid_tag}${r.liberado ? ', liberado' : ''}`}
+                  >
+                    <span className="pk-code">{r.uid_tag}</span>
+                    <span className="pk-chip-state">
+                      {copiado === r.uid_tag ? 'Copiado' : r.liberado ? 'Liberado' : 'Copiar'}
+                    </span>
+                  </button>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
         </section>
       )}
 
       <PalletStickerModal isOpen={!!sticker} onClose={() => setSticker(null)} data={sticker} />
-    </div>
+    </section>
   )
 }

@@ -1,5 +1,8 @@
 import { useEffect, useState, useMemo } from 'react'
+import { useAuth } from '../auth/AuthProvider'
 import { supabase } from '../lib/supabase'
+import { WarehouseSelectorBar } from './inventory/WarehouseSelectorBar'
+import type { Warehouse as InvWarehouse } from './inventory/types'
 import { auditService } from '../services/auditService'
 import type { AuditSession, PalletAuditReading, ProductAuditItem, ScanMethod } from '../types/audits'
 
@@ -14,7 +17,8 @@ type Props = {
   onBack: () => void
 }
 
-export function AuditsPage({ onBack }: Props) {
+export function AuditsPage(_props: Props) {
+  const { profile } = useAuth()
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
   const [selectedWhId, setSelectedWhId] = useState<number | null>(null)
   const [auditHistory, setAuditHistory] = useState<AuditSession[]>([])
@@ -42,6 +46,7 @@ export function AuditsPage({ onBack }: Props) {
   const [showFinishModal, setShowFinishModal] = useState(false)
   const [generalObservations, setGeneralObservations] = useState('')
   const [finishingAudit, setFinishingAudit] = useState(false)
+  const [confirmExit, setConfirmExit] = useState(false)
 
   // Cargar Almacenes e Historial
   const loadInitialData = async () => {
@@ -98,14 +103,14 @@ export function AuditsPage({ onBack }: Props) {
       const res = await auditService.startAuditSession(
         selectedWhId,
         selectedWarehouse.nombre,
-        1,
-        'Auditor en Turno'
+        undefined,
+        profile?.nombre_completo ?? undefined
       )
       setActiveSession(res.session)
       setAuditProducts(res.products)
       setAuditReadings(res.readings)
       setSelectedProductId(null)
-      setSuccessMsg(`Auditoría iniciada para ${selectedWarehouse.nombre}. Selecciona un producto para auditar.`)
+      setSuccessMsg(`Auditoría de ${selectedWarehouse.nombre} iniciada. Elige un producto para empezar.`)
     } catch (err: any) {
       setErrorMsg(`Error al iniciar auditoría: ${err.message}`)
     } finally {
@@ -151,7 +156,7 @@ export function AuditsPage({ onBack }: Props) {
       )
 
       if (!res.reading) {
-        setErrorMsg(`Código "${codeToScan}" no corresponde a ninguna paleta esperada para este producto.`)
+        setErrorMsg(`${codeToScan} no es una paleta esperada de este producto.`)
         return
       }
 
@@ -167,7 +172,7 @@ export function AuditsPage({ onBack }: Props) {
       }
 
       setScanInput('')
-      setSuccessMsg(`Paleta ${res.reading.uid_tag} validada correctamente (${res.reading.codigo_ubicacion_esperada}).`)
+      setSuccessMsg(`Paleta ${res.reading.uid_tag} leída.`)
     } catch (err: any) {
       setErrorMsg(`Error al procesar lectura: ${err.message}`)
     }
@@ -178,7 +183,7 @@ export function AuditsPage({ onBack }: Props) {
     e.preventDefault()
     if (!activeSession || !selectedProductId) return
     if (!confirmationNote.trim()) {
-      setErrorMsg('Es obligatorio ingresar un comentario o nota de confirmación para cerrar este producto.')
+      setErrorMsg('Escribe una nota para cerrar el producto.')
       return
     }
 
@@ -195,7 +200,7 @@ export function AuditsPage({ onBack }: Props) {
         prev.map((p) => (p.id_producto === updatedProduct.id_producto ? updatedProduct : p))
       )
 
-      setSuccessMsg(`Producto "${updatedProduct.sku}" marcado como AUDITADO conforme.`)
+      setSuccessMsg(`Producto ${updatedProduct.sku} cerrado.`)
       setConfirmationNote('')
       setSelectedProductId(null) // Volver a la lista general de productos
     } catch (err: any) {
@@ -218,7 +223,7 @@ export function AuditsPage({ onBack }: Props) {
       )
 
       setSuccessMsg(
-        `Auditoría finalizada con estado ${finished.estado} (${finished.productos_auditados}/${finished.total_productos} productos auditados, ERI: ${finished.porcentaje_eri}%).`
+        `Auditoría cerrada como ${finished.estado === 'COMPLETADA' ? 'completa' : 'parcial'}: ${finished.productos_auditados} de ${finished.total_productos} productos, exactitud ${finished.porcentaje_eri} %.`
       )
       setActiveSession(null)
       setShowFinishModal(false)
@@ -240,782 +245,455 @@ export function AuditsPage({ onBack }: Props) {
     return auditProducts.filter((p) => p.estado === 'PENDIENTE').length
   }, [auditProducts])
 
-  return (
-    <main className="app-workspace" style={{ padding: '24px 32px' }}>
-      {/* Cabecera */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '20px', flexWrap: 'wrap', gap: '16px' }}>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-            <button
-              type="button"
-              onClick={activeSession ? () => setActiveSession(null) : onBack}
-              style={{
-                background: 'none',
-                border: 'none',
-                color: 'var(--color-brand)',
-                fontSize: '13px',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: 0
-              }}
-            >
-              ← {activeSession ? 'Salir de auditoría' : 'Volver al resumen'}
-            </button>
-            <span style={{ color: 'var(--color-text-secondary)' }}>/</span>
-            <span style={{ fontSize: '13px', color: 'var(--color-text-secondary)', fontWeight: 500 }}>
-              Módulo 05 · Auditorías ERI
-            </span>
-          </div>
+  const num = (n: number) => n.toLocaleString('es-PE')
+  const METODO: Record<ScanMethod, string> = { RFID: 'RFID', CODIGO_BARRAS: 'Código de barras', MANUAL: 'Manual' }
+  const fecha = (iso: string) =>
+    new Date(iso).toLocaleString('es-PE', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 
-          <h1 style={{ fontFamily: 'var(--font-display)', fontSize: '28px', fontWeight: 600, color: 'var(--color-brand-deep-text)', margin: 0 }}>
-            {activeSession ? `Auditoría en Curso · ${activeSession.almacen_nombre}` : 'Auditorías de Exactitud de Registro (ERI)'}
-          </h1>
-          <p style={{ margin: '4px 0 0 0', fontSize: '14px', color: 'var(--color-text-secondary)' }}>
-            {activeSession
-              ? 'Verificación producto por producto. Escaneo de RFID y código de barras con validación semafórica.'
-              : 'Supervisión de existencias físicas en racks y campo mediante conteo ciego o selectivo.'}
-          </p>
-        </div>
+  const completas = auditHistory.filter((a) => a.estado === 'COMPLETADA').length
+  const parciales = auditHistory.filter((a) => a.estado === 'PARCIAL').length
+  const eriPromedio = auditHistory.length > 0 ? auditHistory.reduce((acc, a) => acc + Number(a.porcentaje_eri || 0), 0) / auditHistory.length : null
 
-        {/* Acciones principales en cabecera */}
-        {!activeSession && (
-          <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
-            <select
-              value={selectedWhId || ''}
-              onChange={(e) => setSelectedWhId(parseInt(e.target.value))}
-              style={{
-                padding: '8px 12px',
-                borderRadius: '4px',
-                border: '1px solid var(--color-border)',
-                backgroundColor: 'var(--color-surface)',
-                color: 'var(--color-brand-deep-text)',
-                fontSize: '14px',
-                fontWeight: 500
-              }}
-            >
-              {warehouses.map((w) => (
-                <option key={w.id_almacen} value={w.id_almacen}>
-                  {w.nombre} ({w.tipo})
-                </option>
-              ))}
-            </select>
+  const pctPaletas =
+    activeSession && activeSession.paletas_esperadas > 0
+      ? Math.round((activeSession.paletas_auditadas / activeSession.paletas_esperadas) * 100)
+      : 0
 
-            <button
-              type="button"
-              className="action-button primary"
-              onClick={handleStartAudit}
-              disabled={loading || !selectedWhId}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <circle cx="11" cy="11" r="8" />
-                <path d="m21 21-4.3-4.3" />
-              </svg>
-              <span>+ Iniciar nueva auditoría</span>
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Alertas Globales */}
+  const notices = (
+    <>
       {errorMsg && (
-        <div className="login-error-banner" role="alert" style={{ marginBottom: '16px' }}>
-          {errorMsg}
+        <div className="notice-bar is-danger" role="alert">
+          <span>{errorMsg}</span>
+          <button type="button" className="notice-bar-close" onClick={() => setErrorMsg(null)}>
+            Cerrar
+          </button>
         </div>
       )}
       {successMsg && (
-        <div
-          role="status"
-          style={{
-            padding: '10px 16px',
-            backgroundColor: 'var(--color-status-green-bg)',
-            border: '1px solid var(--color-status-green-border)',
-            borderRadius: '4px',
-            color: 'var(--color-success)',
-            fontSize: '14px',
-            fontWeight: 500,
-            marginBottom: '16px'
-          }}
-        >
-          {successMsg}
+        <div className="notice-bar is-success" role="status">
+          <span>{successMsg}</span>
+          <button type="button" className="notice-bar-close" onClick={() => setSuccessMsg(null)}>
+            Cerrar
+          </button>
         </div>
       )}
+    </>
+  )
 
-      {/* CASO 1: AUDITORÍA EN CURSO */}
-      {activeSession ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          {/* Barra de Progreso y Métricas de la Sesión */}
-          <div
-            style={{
-              backgroundColor: 'var(--color-surface)',
-              border: '1px solid var(--color-border)',
-              borderRadius: '6px',
-              padding: '16px 20px',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: '16px'
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '24px', flexWrap: 'wrap' }}>
-              <div>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Progreso por Producto
-                </span>
-                <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--color-brand-deep-text)', fontFamily: 'var(--font-display)' }}>
-                  {activeSession.productos_auditados} de {activeSession.total_productos} productos
-                </div>
-              </div>
-
-              <div>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Paletas Validadas
-                </span>
-                <div style={{ fontSize: '20px', fontWeight: 700, color: 'var(--color-brand)', fontFamily: 'var(--font-display)' }}>
-                  {activeSession.paletas_auditadas} de {activeSession.paletas_esperadas}
-                </div>
-              </div>
-
-              <div>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Fecha y Hora
-                </span>
-                <div style={{ fontSize: '14px', color: 'var(--color-brand-deep-text)', fontWeight: 500 }}>
-                  {new Date(activeSession.fecha_inicio).toLocaleString('es-PE', { dateStyle: 'short', timeStyle: 'short' })}
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              className="action-button primary"
-              onClick={() => setShowFinishModal(true)}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
-                <polyline points="17 21 17 13 7 13 7 21" />
-                <polyline points="7 3 7 8 15 8" />
-              </svg>
-              <span>Guardar y finalizar auditoría</span>
+  /* ============================== SIN AUDITORÍA EN CURSO ============================== */
+  if (!activeSession) {
+    return (
+      <section className="products-page au-page">
+        <header className="page-head">
+          <div>
+            <h1 className="page-title">Auditorías</h1>
+            <p className="page-lead">
+              Lee las paletas de un almacén una por una y compara con lo que registra el sistema. El resultado es la
+              exactitud del inventario (ERI).
+            </p>
+          </div>
+          <div className="page-head-actions">
+            <button type="button" className="button" onClick={handleStartAudit} disabled={loading || !selectedWhId}>
+              {loading ? 'Preparando…' : 'Iniciar auditoría'}
             </button>
           </div>
+        </header>
 
-          {/* SUB-VISTA A: DETALLE DEL PRODUCTO SELECCIONADO (AUDITORÍA PALETA POR PALETA) */}
-          {selectedProductId && currentProductItem ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-              <div
-                style={{
-                  backgroundColor: 'var(--color-surface)',
-                  border: '1px solid var(--color-border)',
-                  borderRadius: '6px',
-                  padding: '20px'
-                }}
-              >
-                {/* Cabecera del Producto */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedProductId(null)}
-                      style={{
-                        background: 'none',
-                        border: 'none',
-                        color: 'var(--color-brand)',
-                        fontSize: '13px',
-                        cursor: 'pointer',
-                        padding: 0,
-                        marginBottom: '4px'
-                      }}
-                    >
-                      ← Volver a lista de productos
-                    </button>
-                    <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '22px', fontWeight: 600, color: 'var(--color-brand-deep-text)', margin: 0 }}>
-                      {currentProductItem.sku} — {currentProductItem.nombre}
-                    </h2>
-                    <p style={{ margin: '4px 0 0 0', fontSize: '14px', color: 'var(--color-text-secondary)' }}>
-                      Acerca el lector RFID (NFC) o escanea el código de barras de cada paleta para verificar su presencia.
-                    </p>
-                  </div>
+        {notices}
 
-                  <div style={{ textAlign: 'right' }}>
-                    <span
-                      style={{
-                        display: 'inline-block',
-                        padding: '4px 12px',
-                        borderRadius: '4px',
-                        fontSize: '13px',
-                        fontWeight: 600,
-                        backgroundColor: currentProductItem.estado === 'AUDITADO'
-                          ? 'var(--color-status-green-bg)'
-                          : 'var(--color-status-red-bg)',
-                        color: currentProductItem.estado === 'AUDITADO'
-                          ? 'var(--color-success)'
-                          : 'var(--color-danger)',
-                        border: currentProductItem.estado === 'AUDITADO'
-                          ? '1px solid var(--color-status-green-border)'
-                          : '1px solid var(--color-status-red-border)'
-                      }}
-                    >
-                      {currentProductItem.estado === 'AUDITADO' ? '🟢 Producto auditado' : '🔴 Auditoría pendiente'}
-                    </span>
-                    <div style={{ fontSize: '13px', color: 'var(--color-text-secondary)', marginTop: '4px' }}>
-                      Paletas verificadas: {currentProductItem.paletas_leidas} / {currentProductItem.paletas_esperadas}
-                    </div>
-                  </div>
-                </div>
+        {warehouses.length > 0 && (
+          <WarehouseSelectorBar
+            warehouses={warehouses as unknown as InvWarehouse[]}
+            selectedWarehouseId={selectedWhId}
+            onSelectWarehouse={(id) => setSelectedWhId(id)}
+          />
+        )}
 
-                {/* Barra de Escaneo Táctico */}
-                <form
-                  onSubmit={(e) => void handleScanSubmit(e)}
-                  style={{
-                    display: 'flex',
-                    gap: '10px',
-                    padding: '14px',
-                    backgroundColor: 'var(--color-canvas)',
-                    borderRadius: '6px',
-                    marginBottom: '20px',
-                    flexWrap: 'wrap'
-                  }}
-                >
-                  <select
-                    value={scanMethod}
-                    onChange={(e) => setScanMethod(e.target.value as ScanMethod)}
-                    style={{
-                      padding: '8px 12px',
-                      border: '1px solid var(--color-border)',
-                      borderRadius: '4px',
-                      backgroundColor: 'var(--color-surface)',
-                      fontSize: '13px',
-                      fontWeight: 500
-                    }}
-                  >
-                    <option value="RFID">Sensor RFID / NFC</option>
-                    <option value="CODIGO_BARRAS">Lector Código de Barras</option>
-                    <option value="MANUAL">Ingreso Manual</option>
-                  </select>
+        <dl className="kpi-strip" aria-label="Resumen de auditorías">
+          <div className="kpi">
+            <dt className="kpi-label">Auditorías</dt>
+            <dd className="kpi-value">{num(auditHistory.length)}</dd>
+            <dd className="kpi-context">En {selectedWarehouse?.nombre ?? 'este almacén'}</dd>
+          </div>
+          <div className="kpi">
+            <dt className="kpi-label">Completas</dt>
+            <dd className="kpi-value">{num(completas)}</dd>
+            <dd className="kpi-context">Todos los productos revisados</dd>
+          </div>
+          <div className="kpi">
+            <dt className="kpi-label">Parciales</dt>
+            <dd className="kpi-value">{num(parciales)}</dd>
+            <dd className="kpi-context">Cerradas con productos pendientes</dd>
+          </div>
+          <div className="kpi">
+            <dt className="kpi-label">Exactitud promedio</dt>
+            <dd className="kpi-value">
+              {eriPromedio === null ? 'Sin dato' : `${eriPromedio.toLocaleString('es-PE', { maximumFractionDigits: 1 })} %`}
+            </dd>
+            <dd className="kpi-context">Paletas encontradas sobre esperadas</dd>
+          </div>
+        </dl>
 
-                  <input
-                    type="text"
-                    value={scanInput}
-                    onChange={(e) => setScanInput(e.target.value)}
-                    placeholder="Escanear o ingresar UID RFID / Código de barras…"
-                    style={{
-                      flex: 1,
-                      minWidth: '220px',
-                      padding: '8px 12px',
-                      border: '1px solid var(--color-border)',
-                      borderRadius: '4px',
-                      fontSize: '14px'
-                    }}
-                  />
-
-                  <button type="submit" className="action-button primary" style={{ fontSize: '13px' }}>
-                    Validar lectura
-                  </button>
-                </form>
-
-                {/* Lista de Paletas del Producto */}
-                <div style={{ overflowX: 'auto' }}>
-                  <table className="data-table" style={{ width: '100%' }}>
-                    <thead>
-                      <tr>
-                        <th style={{ textAlign: 'center', width: '90px' }}>Semáforo</th>
-                        <th style={{ textAlign: 'left' }}>Tag RFID / Código Barras</th>
-                        <th style={{ textAlign: 'left' }}>Ubicación en Rack / Campo</th>
-                        <th style={{ textAlign: 'left' }}>Tipo Paleta</th>
-                        <th style={{ textAlign: 'right' }}>Bultos</th>
-                        <th style={{ textAlign: 'left' }}>Hora de Lectura</th>
-                        <th style={{ textAlign: 'center' }}>Acción</th>
+        {loading ? (
+          <p className="mp-state">Cargando auditorías…</p>
+        ) : auditHistory.length === 0 ? (
+          <div className="mp-state mp-state-empty">
+            <p>
+              Aún no hay auditorías en {selectedWarehouse?.nombre ?? 'este almacén'}. Al iniciar una, el sistema lista las
+              paletas activas de cada producto para que las leas.
+            </p>
+          </div>
+        ) : (
+          <section className="loc-panel" aria-labelledby="au-history">
+            <h2 id="au-history" className="loc-panel-title">
+              Historial
+            </h2>
+            <div className="table-wrap">
+              <table className="mp-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Fecha</th>
+                    <th scope="col">Auditor</th>
+                    <th scope="col" className="num-col">
+                      Productos
+                    </th>
+                    <th scope="col" className="num-col">
+                      Paletas
+                    </th>
+                    <th scope="col" className="num-col">
+                      Exactitud
+                    </th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Observaciones</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {auditHistory.map((a) => {
+                    const completa = a.estado === 'COMPLETADA'
+                    return (
+                      <tr key={a.id_auditoria}>
+                        <td className="mv-date">{fecha(a.fecha_inicio)}</td>
+                        <td>{a.usuario_nombre || 'Sin dato'}</td>
+                        <td className="num-col">
+                          {a.productos_auditados} de {a.total_productos}
+                        </td>
+                        <td className="num-col">
+                          {a.paletas_auditadas} de {a.paletas_esperadas}
+                        </td>
+                        <td className="num-col">
+                          <span className="inv-stock-value">{Number(a.porcentaje_eri).toLocaleString('es-PE')} %</span>
+                        </td>
+                        <td>
+                          <span className={`pf-level ${completa ? 'is-success' : 'is-warning'}`}>{completa ? 'Completa' : 'Parcial'}</span>
+                        </td>
+                        <td className="au-notes">{a.observaciones || 'Sin observaciones'}</td>
                       </tr>
-                    </thead>
-                    <tbody>
-                      {currentProductReadings.map((r) => (
-                        <tr
-                          key={r.id_lectura}
-                          style={{
-                            backgroundColor: r.leido ? 'rgba(47, 125, 79, 0.05)' : undefined
-                          }}
-                        >
-                          <td style={{ textAlign: 'center' }}>
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px',
-                                padding: '3px 8px',
-                                borderRadius: '4px',
-                                fontSize: '11px',
-                                fontWeight: 700,
-                                backgroundColor: r.leido
-                                  ? 'var(--color-status-green-bg)'
-                                  : 'var(--color-status-red-bg)',
-                                color: r.leido
-                                  ? 'var(--color-success)'
-                                  : 'var(--color-danger)',
-                                border: r.leido
-                                  ? '1px solid var(--color-status-green-border)'
-                                  : '1px solid var(--color-status-red-border)'
-                              }}
-                            >
-                              {r.leido ? '🟢 LEÍDO' : '🔴 PENDIENTE'}
-                            </span>
-                          </td>
-                          <td>
-                            <code style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-brand-deep-text)' }}>
-                              {r.uid_tag}
-                            </code>
-                            {r.codigo_barras && (
-                              <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                                Barra: {r.codigo_barras}
-                              </div>
-                            )}
-                          </td>
-                          <td>
-                            <span
-                              style={{
-                                display: 'inline-block',
-                                padding: '3px 8px',
-                                borderRadius: '4px',
-                                fontSize: '12px',
-                                fontWeight: 600,
-                                backgroundColor: r.tipo_ubicacion === 'CAMPO'
-                                  ? 'rgba(188, 121, 31, 0.12)'
-                                  : 'var(--color-brand-soft)',
-                                color: r.tipo_ubicacion === 'CAMPO'
-                                  ? 'var(--color-warning)'
-                                  : 'var(--color-brand-deep)'
-                              }}
-                            >
-                              {r.codigo_ubicacion_esperada}
-                            </span>
-                          </td>
-                          <td>
-                            <span className={`status-badge ${r.tipo_paleta === 'COMPLETO' ? 'active' : 'inactive'}`}>
-                              {r.tipo_paleta === 'COMPLETO' ? 'Paleta entera' : 'Pucho'}
-                            </span>
-                          </td>
-                          <td style={{ textAlign: 'right', fontWeight: 600 }}>{r.cantidad_paquetes}</td>
-                          <td>
-                            {r.fecha_lectura ? (
-                              <span style={{ fontSize: '12px', color: 'var(--color-brand-deep-text)' }}>
-                                {new Date(r.fecha_lectura).toLocaleTimeString('es-PE')} ({r.metodo_lectura})
-                              </span>
-                            ) : (
-                              <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>—</span>
-                            )}
-                          </td>
-                          <td style={{ textAlign: 'center' }}>
-                            {!r.leido ? (
-                              <button
-                                type="button"
-                                className="action-button primary"
-                                onClick={() => void handleScanSubmit(undefined, r.uid_tag, 'RFID')}
-                                style={{ padding: '3px 10px', fontSize: '11px' }}
-                              >
-                                Escanear
-                              </button>
-                            ) : (
-                              <span style={{ fontSize: '12px', color: 'var(--color-success)', fontWeight: 600 }}>
-                                ✓ Verificada
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* SECCIÓN OBLIGATORIA: CONFIRMAR PRODUCTO AL COMPLETAR */}
-                {allPalletsScannedForCurrent && (
-                  <form
-                    onSubmit={handleConfirmProduct}
-                    style={{
-                      marginTop: '24px',
-                      padding: '16px 20px',
-                      backgroundColor: 'var(--color-brand-soft)',
-                      border: '1px solid var(--color-brand)',
-                      borderRadius: '6px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '12px'
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <span style={{ fontSize: '18px' }}>✅</span>
-                      <div>
-                        <strong style={{ color: 'var(--color-brand-deep-text)', fontSize: '15px' }}>
-                          Todas las paletas han sido verificadas físicamente.
-                        </strong>
-                        <p style={{ margin: '2px 0 0 0', fontSize: '13px', color: 'var(--color-text-secondary)' }}>
-                          Para marcar este producto en verde en la auditoría general, es obligatorio registrar una nota o comentario de confirmación.
-                        </p>
-                      </div>
-                    </div>
-
-                    <textarea
-                      required
-                      rows={2}
-                      value={confirmationNote}
-                      onChange={(e) => setConfirmationNote(e.target.value)}
-                      placeholder="Escribe el comentario de confirmación (ej. Mercancía en orden, estiba conforme, embalaje intacto)…"
-                      style={{
-                        width: '100%',
-                        padding: '10px',
-                        border: '1px solid var(--color-border)',
-                        borderRadius: '4px',
-                        fontSize: '14px',
-                        backgroundColor: 'var(--color-surface)',
-                        boxSizing: 'border-box'
-                      }}
-                    />
-
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-                      <button
-                        type="submit"
-                        className="action-button primary"
-                        disabled={savingProductConfirm}
-                        style={{ fontSize: '13px', padding: '8px 18px' }}
-                      >
-                        {savingProductConfirm ? 'Confirmando…' : 'Confirmar y marcar producto como AUDITADO'}
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </div>
+                    )
+                  })}
+                </tbody>
+              </table>
             </div>
-          ) : (
-            /* SUB-VISTA B: LISTA GENERAL DE PRODUCTOS EN STOCK (AUDITORÍA PRINCIPAL) */
-            <div
-              style={{
-                backgroundColor: 'var(--color-surface)',
-                border: '1px solid var(--color-border)',
-                borderRadius: '6px',
-                padding: '20px'
-              }}
-            >
-              <div style={{ marginBottom: '16px' }}>
-                <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '20px', fontWeight: 600, color: 'var(--color-brand-deep-text)', margin: 0 }}>
-                  Lista de Productos a Auditar ({auditProducts.length})
+          </section>
+        )}
+      </section>
+    )
+  }
+
+  /* ============================== AUDITORÍA EN CURSO ============================== */
+  return (
+    <section className="products-page rc-order au-page">
+      <button type="button" className="link-back" onClick={() => setConfirmExit(true)}>
+        Salir de la auditoría
+      </button>
+
+      <header className="page-head">
+        <div>
+          <h1 className="page-title">Auditoría de {activeSession.almacen_nombre}</h1>
+          <ul className="pf-meta">
+            <li>
+              <span className="pf-level is-brand">En curso</span>
+            </li>
+            <li>Iniciada el {fecha(activeSession.fecha_inicio)}</li>
+            {activeSession.usuario_nombre && <li>{activeSession.usuario_nombre}</li>}
+          </ul>
+        </div>
+        <div className="page-head-actions">
+          <button type="button" className="button" onClick={() => setShowFinishModal(true)}>
+            Cerrar auditoría
+          </button>
+        </div>
+      </header>
+
+      {notices}
+
+      <dl className="kpi-strip is-3" aria-label="Avance de la auditoría">
+        <div className="kpi">
+          <dt className="kpi-label">Paletas leídas</dt>
+          <dd className="kpi-value">{pctPaletas} %</dd>
+          <dd className="kpi-meter" aria-hidden="true">
+            <span className={`kpi-meter-fill${pctPaletas === 100 ? ' is-success' : ''}`} style={{ width: `${pctPaletas}%` }} />
+          </dd>
+          <dd className="kpi-context">
+            {num(activeSession.paletas_auditadas)} de {num(activeSession.paletas_esperadas)}
+          </dd>
+        </div>
+        <div className="kpi">
+          <dt className="kpi-label">Productos cerrados</dt>
+          <dd className="kpi-value">
+            {activeSession.productos_auditados} de {activeSession.total_productos}
+          </dd>
+          <dd className="kpi-context">Con nota de confirmación</dd>
+        </div>
+        <div className="kpi">
+          <dt className="kpi-label">Productos pendientes</dt>
+          <dd className="kpi-value">{num(pendingProductsCount)}</dd>
+          <dd className="kpi-context">{pendingProductsCount > 0 ? 'Si cierras ahora, queda parcial' : 'Lista para cerrar completa'}</dd>
+        </div>
+      </dl>
+
+      {selectedProductId && currentProductItem ? (
+        /* ---------- Paleta por paleta de un producto ---------- */
+        <>
+          <section className="mi-step" aria-labelledby="au-product-title">
+            <div className="mi-step-head">
+              <div>
+                <button type="button" className="link-back" onClick={() => setSelectedProductId(null)}>
+                  Volver a la lista de productos
+                </button>
+                <h2 id="au-product-title" className="mi-step-title au-product-title">
+                  {currentProductItem.nombre}
                 </h2>
-                <p style={{ margin: '4px 0 0 0', fontSize: '14px', color: 'var(--color-text-secondary)' }}>
-                  Selecciona de producto en producto para auditar sus paletas de forma separada y evitar sobrecarga en la app.
+                <p className="rc-step-text">
+                  {currentProductItem.sku}, {currentProductItem.paletas_leidas} de {currentProductItem.paletas_esperadas} paletas
+                  leídas
                 </p>
               </div>
+              <span className={`pf-level ${currentProductItem.estado === 'AUDITADO' ? 'is-success' : 'is-warning'}`}>
+                {currentProductItem.estado === 'AUDITADO' ? 'Cerrado' : 'Pendiente'}
+              </span>
+            </div>
 
-              <div style={{ overflowX: 'auto' }}>
-                <table className="data-table" style={{ width: '100%' }}>
-                  <thead>
-                    <tr>
-                      <th style={{ textAlign: 'center', width: '110px' }}>Estado</th>
-                      <th style={{ textAlign: 'left' }}>SKU / Código</th>
-                      <th style={{ textAlign: 'left' }}>Nombre del Producto</th>
-                      <th style={{ textAlign: 'center' }}>Paletas Esperadas</th>
-                      <th style={{ textAlign: 'center' }}>Paletas Leídas</th>
-                      <th style={{ textAlign: 'left' }}>Nota de Confirmación</th>
-                      <th style={{ textAlign: 'center', width: '150px' }}>Acción</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {auditProducts.map((p) => {
-                      const isAudited = p.estado === 'AUDITADO'
-                      return (
-                        <tr
-                          key={p.id_producto}
-                          style={{
-                            backgroundColor: isAudited ? 'rgba(47, 125, 79, 0.04)' : undefined
-                          }}
-                        >
-                          <td style={{ textAlign: 'center' }}>
-                            <span
-                              style={{
-                                display: 'inline-block',
-                                padding: '3px 8px',
-                                borderRadius: '4px',
-                                fontSize: '11px',
-                                fontWeight: 700,
-                                backgroundColor: isAudited
-                                  ? 'var(--color-status-green-bg)'
-                                  : 'var(--color-status-red-bg)',
-                                color: isAudited
-                                  ? 'var(--color-success)'
-                                  : 'var(--color-danger)',
-                                border: isAudited
-                                  ? '1px solid var(--color-status-green-border)'
-                                  : '1px solid var(--color-status-red-border)'
-                              }}
-                            >
-                              {isAudited ? '🟢 AUDITADO' : '🔴 PENDIENTE'}
-                            </span>
-                          </td>
-                          <td>
-                            <strong>{p.sku}</strong>
-                          </td>
-                          <td>{p.nombre}</td>
-                          <td style={{ textAlign: 'center', fontWeight: 600 }}>{p.paletas_esperadas}</td>
-                          <td style={{ textAlign: 'center', fontWeight: 600, color: isAudited ? 'var(--color-success)' : 'var(--color-brand)' }}>
-                            {p.paletas_leidas}
-                          </td>
-                          <td>
-                            {p.nota_confirmacion ? (
-                              <span style={{ fontSize: '13px', color: 'var(--color-brand-deep-text)' }}>
-                                «{p.nota_confirmacion}»
-                              </span>
-                            ) : (
-                              <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>Sin confirmar</span>
-                            )}
-                          </td>
-                          <td style={{ textAlign: 'center' }}>
+            <form className="au-scan" onSubmit={(e) => void handleScanSubmit(e)}>
+              <div className="mp-segmented" role="group" aria-label="Cómo se lee">
+                {(['RFID', 'CODIGO_BARRAS', 'MANUAL'] as ScanMethod[]).map((m) => (
+                  <button key={m} type="button" aria-pressed={scanMethod === m} onClick={() => setScanMethod(m)}>
+                    {METODO[m]}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                value={scanInput}
+                onChange={(e) => setScanInput(e.target.value)}
+                placeholder={scanMethod === 'CODIGO_BARRAS' ? 'Escanea el código de barras' : 'Lee o escribe el tag'}
+                aria-label="Tag o código de la paleta"
+                autoFocus
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <button type="submit" className="button" disabled={!scanInput.trim()}>
+                Validar
+              </button>
+            </form>
+          </section>
+
+          <section className="loc-panel" aria-labelledby="au-readings">
+            <h2 id="au-readings" className="loc-panel-title">
+              Paletas esperadas
+              <span className="tab-count">{currentProductReadings.length}</span>
+            </h2>
+            <div className="table-wrap">
+              <table className="mp-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Tag</th>
+                    <th scope="col">Dónde debería estar</th>
+                    <th scope="col">Tipo</th>
+                    <th scope="col" className="num-col">
+                      Paquetes
+                    </th>
+                    <th scope="col">Lectura</th>
+                    <th scope="col">
+                      <span className="visually-hidden">Acciones</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...currentProductReadings]
+                    .sort((a, b) => Number(a.leido) - Number(b.leido))
+                    .map((r) => (
+                      <tr key={r.id_lectura}>
+                        <td>
+                          <span className={`pf-level ${r.leido ? 'is-success' : 'is-warning'}`}>{r.leido ? 'Leída' : 'Pendiente'}</span>
+                        </td>
+                        <td>
+                          <span className="sku-badge">{r.uid_tag}</span>
+                          {r.codigo_barras && r.codigo_barras !== r.uid_tag && <span className="mp-sub">{r.codigo_barras}</span>}
+                        </td>
+                        <td>
+                          {r.tipo_ubicacion === 'CAMPO' ? <span className="inv-campo">Zona de campo</span> : r.codigo_ubicacion_esperada}
+                        </td>
+                        <td>{r.tipo_paleta === 'COMPLETO' ? 'Completa' : 'Pucho'}</td>
+                        <td className="num-col">{r.cantidad_paquetes}</td>
+                        <td className="mv-date">
+                          {r.fecha_lectura
+                            ? `${new Date(r.fecha_lectura).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}, ${METODO[r.metodo_lectura ?? 'MANUAL']}`
+                            : 'Sin leer'}
+                        </td>
+                        <td className="inv-actions">
+                          {!r.leido && (
                             <button
                               type="button"
-                              className={`action-button ${isAudited ? 'secondary' : 'primary'}`}
-                              onClick={() => setSelectedProductId(p.id_producto)}
-                              style={{ fontSize: '12px', padding: '5px 12px' }}
+                              className="btn-detail"
+                              title="Registra la paleta como vista sin leer su tag"
+                              onClick={() => void handleScanSubmit(undefined, r.uid_tag, 'MANUAL')}
                             >
-                              {isAudited ? 'Revisar paletas' : 'Auditar producto →'}
+                              Marcar vista
                             </button>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
             </div>
-          )}
+          </section>
 
-          {/* MODAL PARA FINALIZAR AUDITORÍA (COMPLETA O PARCIAL) */}
-          {showFinishModal && (
-            <div className="modal-backdrop" role="dialog" aria-modal="true">
-              <div className="modal-card" style={{ maxWidth: '500px' }}>
-                <div className="modal-header">
-                  <h3 style={{ fontFamily: 'var(--font-display)', margin: 0, fontSize: '18px', color: 'var(--color-brand-deep-text)' }}>
-                    Cerrar y Guardar Sesión de Auditoría
-                  </h3>
-                  <button
-                    type="button"
-                    className="modal-close-button"
-                    onClick={() => setShowFinishModal(false)}
-                    aria-label="Cerrar modal"
-                  >
-                    ×
-                  </button>
-                </div>
-
-                <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                  {pendingProductsCount > 0 ? (
-                    <div
-                      style={{
-                        padding: '12px 14px',
-                        backgroundColor: 'rgba(188, 121, 31, 0.12)',
-                        border: '1px solid rgba(188, 121, 31, 0.3)',
-                        borderRadius: '4px',
-                        color: 'var(--color-warning)',
-                        fontSize: '13px',
-                        lineHeight: '1.4'
-                      }}
-                    >
-                      ⚠️ <strong>Aviso de Auditoría Parcial:</strong> Faltan{' '}
-                      <strong>{pendingProductsCount}</strong> producto(s) por auditar. El sistema registrará la auditoría con estado{' '}
-                      <strong>PARCIAL</strong> para que conste la verificación de hoy y pueda ser consultada posteriormente.
-                    </div>
-                  ) : (
-                    <div
-                      style={{
-                        padding: '12px 14px',
-                        backgroundColor: 'var(--color-status-green-bg)',
-                        border: '1px solid var(--color-status-green-border)',
-                        borderRadius: '4px',
-                        color: 'var(--color-success)',
-                        fontSize: '13px'
-                      }}
-                    >
-                      ✓ <strong>Auditoría Completa:</strong> Todos los productos han sido auditados conforme al 100%.
-                    </div>
-                  )}
-
-                  <div>
-                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--color-brand-deep-text)', marginBottom: '4px' }}>
-                      Observaciones Generales de la Auditoría (Opcional)
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={generalObservations}
-                      onChange={(e) => setGeneralObservations(e.target.value)}
-                      placeholder="Comentarios del auditor sobre el estado físico de los racks, novedades o motivos de cierre parcial…"
-                      style={{
-                        width: '100%',
-                        padding: '10px',
-                        border: '1px solid var(--color-border)',
-                        borderRadius: '4px',
-                        fontSize: '14px',
-                        boxSizing: 'border-box'
-                      }}
-                    />
-                  </div>
-
-                  <div className="modal-actions" style={{ justifyContent: 'flex-end', gap: '10px' }}>
-                    <button
-                      type="button"
-                      className="action-button secondary"
-                      onClick={() => setShowFinishModal(false)}
-                      disabled={finishingAudit}
-                    >
-                      Continuar auditando
-                    </button>
-                    <button
-                      type="button"
-                      className="action-button primary"
-                      onClick={handleFinishAudit}
-                      disabled={finishingAudit}
-                    >
-                      {finishingAudit ? 'Guardando…' : 'Guardar y cerrar auditoría'}
-                    </button>
-                  </div>
-                </div>
+          {allPalletsScannedForCurrent && currentProductItem.estado !== 'AUDITADO' && (
+            <form className="mi-step au-confirm" onSubmit={handleConfirmProduct}>
+              <h2 className="mi-step-title">Cerrar este producto</h2>
+              <p className="rc-step-text">Se leyeron todas sus paletas. Deja una nota sobre lo que viste para cerrarlo.</p>
+              <label className="rc-notes">
+                Nota de confirmación
+                <textarea
+                  required
+                  rows={2}
+                  value={confirmationNote}
+                  onChange={(e) => setConfirmationNote(e.target.value)}
+                  placeholder="Ej. Estiba conforme, embalaje intacto."
+                />
+              </label>
+              <div>
+                <button type="submit" className="button" disabled={savingProductConfirm || !confirmationNote.trim()}>
+                  {savingProductConfirm ? 'Guardando…' : 'Cerrar producto'}
+                </button>
               </div>
-            </div>
+            </form>
           )}
-        </div>
+        </>
       ) : (
-        /* CASO 2: SIN AUDITORÍA EN CURSO (HISTORIAL DE AUDITORÍAS) */
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-          {/* Tira de Resumen de Auditorías */}
-          <div className="inventory-metric-strip">
-            <div className="metric-box">
-              <span className="metric-label">Auditorías Realizadas</span>
-              <span className="metric-value">{auditHistory.length}</span>
-              <span className="metric-subtext">Histórico en sistema</span>
-            </div>
-            <div className="metric-box">
-              <span className="metric-label">Auditorías Completas</span>
-              <span className="metric-value" style={{ color: 'var(--color-success)' }}>
-                {auditHistory.filter((a) => a.estado === 'COMPLETADA').length}
-              </span>
-              <span className="metric-subtext">Conformidad 100%</span>
-            </div>
-            <div className="metric-box">
-              <span className="metric-label">Auditorías Parciales</span>
-              <span className="metric-value" style={{ color: 'var(--color-warning)' }}>
-                {auditHistory.filter((a) => a.estado === 'PARCIAL').length}
-              </span>
-              <span className="metric-subtext">Con pendientes</span>
-            </div>
-            <div className="metric-box">
-              <span className="metric-label">Promedio ERI General</span>
-              <span className="metric-value" style={{ color: 'var(--color-brand)' }}>
-                {auditHistory.length > 0
-                  ? `${(auditHistory.reduce((acc, c) => acc + c.porcentaje_eri, 0) / auditHistory.length).toFixed(1)}%`
-                  : '—'}
-              </span>
-              <span className="metric-subtext">Exactitud de inventario</span>
-            </div>
-          </div>
+        /* ---------- Lista de productos ---------- */
+        <section className="mi-step" aria-labelledby="au-products">
+          <h2 id="au-products" className="mi-step-title">
+            Productos a auditar
+            <span className="tab-count">{auditProducts.length}</span>
+          </h2>
+          <p className="rc-step-text">Audita un producto a la vez: lee sus paletas y ciérralo con una nota.</p>
+          <ul className="rc-lines">
+            {[...auditProducts]
+              .sort((a, b) => Number(a.estado === 'AUDITADO') - Number(b.estado === 'AUDITADO'))
+              .map((p) => {
+                const cerrado = p.estado === 'AUDITADO'
+                const pct = p.paletas_esperadas > 0 ? Math.round((p.paletas_leidas / p.paletas_esperadas) * 100) : 0
+                return (
+                  <li key={p.id_producto} className="rc-line">
+                    <div className="mc-row-body">
+                      <span className="mc-row-name">{p.nombre}</span>
+                      <span className="mc-row-desc">
+                        {p.sku}
+                        {p.nota_confirmacion ? `. Nota: ${p.nota_confirmacion}` : ''}
+                      </span>
+                    </div>
+                    <div className="rc-progress">
+                      <div className="rc-progress-top">
+                        <span>
+                          <strong>{p.paletas_leidas}</strong> de {p.paletas_esperadas} paletas
+                        </span>
+                        <span className={`pf-level ${cerrado ? 'is-success' : pct > 0 ? 'is-brand' : ''}`}>
+                          {cerrado ? 'Cerrado' : pct === 100 ? 'Falta la nota' : pct > 0 ? 'En curso' : 'Pendiente'}
+                        </span>
+                      </div>
+                      <span className="kpi-meter rc-meter" aria-hidden="true">
+                        <span className={`kpi-meter-fill${cerrado ? ' is-success' : ''}`} style={{ width: `${pct}%` }} />
+                      </span>
+                    </div>
+                    <div className="mc-row-actions">
+                      <button type="button" className="btn-detail" onClick={() => setSelectedProductId(p.id_producto)}>
+                        {cerrado ? 'Revisar' : 'Auditar'}
+                      </button>
+                    </div>
+                  </li>
+                )
+              })}
+          </ul>
+        </section>
+      )}
 
-          {/* Tabla de Histórico de Auditorías */}
-          <div
-            style={{
-              backgroundColor: 'var(--color-surface)',
-              border: '1px solid var(--color-border)',
-              borderRadius: '6px',
-              padding: '20px'
-            }}
-          >
-            <div style={{ marginBottom: '16px' }}>
-              <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '18px', fontWeight: 600, color: 'var(--color-brand-deep-text)', margin: 0 }}>
-                Historial de Auditorías por Fecha
-              </h2>
-              <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: 'var(--color-text-secondary)' }}>
-                Registro inmutable de inspecciones de existencias físicas para verificación y auditoría forense.
-              </p>
+      {/* Cerrar auditoría */}
+      {showFinishModal && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="au-finish-title">
+          <div className="modal-window confirm-dialog">
+            <h2 id="au-finish-title" className="confirm-title">
+              {pendingProductsCount > 0 ? 'Cerrar la auditoría como parcial' : 'Cerrar la auditoría'}
+            </h2>
+            <p className="confirm-text">
+              {pendingProductsCount > 0
+                ? `Quedan ${pendingProductsCount} ${pendingProductsCount === 1 ? 'producto' : 'productos'} sin cerrar. Se guarda como parcial y queda en el historial.`
+                : 'Todos los productos están cerrados. Se guarda como completa.'}
+            </p>
+            <label className="rc-notes">
+              Observaciones (opcional)
+              <textarea
+                rows={3}
+                value={generalObservations}
+                onChange={(e) => setGeneralObservations(e.target.value)}
+                placeholder="Estado de los racks, novedades o por qué se cierra parcial."
+              />
+            </label>
+            <div className="confirm-actions">
+              <button type="button" className="button secondary" onClick={() => setShowFinishModal(false)} disabled={finishingAudit}>
+                Seguir auditando
+              </button>
+              <button type="button" className="button" onClick={handleFinishAudit} disabled={finishingAudit}>
+                {finishingAudit ? 'Guardando…' : 'Cerrar auditoría'}
+              </button>
             </div>
-
-            {auditHistory.length === 0 ? (
-              <div style={{ padding: '36px', textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-                No hay auditorías registradas para este almacén. Haz clic en <strong>+ Iniciar nueva auditoría</strong>.
-              </div>
-            ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table className="data-table" style={{ width: '100%' }}>
-                  <thead>
-                    <tr>
-                      <th style={{ textAlign: 'left' }}>Fecha y Hora</th>
-                      <th style={{ textAlign: 'left' }}>Sede / Almacén</th>
-                      <th style={{ textAlign: 'left' }}>Auditor</th>
-                      <th style={{ textAlign: 'center' }}>SKUs Auditados</th>
-                      <th style={{ textAlign: 'center' }}>Paletas Leídas</th>
-                      <th style={{ textAlign: 'center' }}>Índice ERI</th>
-                      <th style={{ textAlign: 'center' }}>Estado</th>
-                      <th style={{ textAlign: 'left' }}>Observaciones</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {auditHistory.map((a) => {
-                      const isComplete = a.estado === 'COMPLETADA'
-                      return (
-                        <tr key={a.id_auditoria}>
-                          <td>
-                            <strong>
-                              {new Date(a.fecha_inicio).toLocaleDateString('es-PE', {
-                                day: '2-digit',
-                                month: 'short',
-                                year: 'numeric'
-                              })}
-                            </strong>
-                            <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                              {new Date(a.fecha_inicio).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}
-                            </div>
-                          </td>
-                          <td>{a.almacen_nombre}</td>
-                          <td>{a.usuario_nombre}</td>
-                          <td style={{ textAlign: 'center' }}>
-                            {a.productos_auditados} / {a.total_productos}
-                          </td>
-                          <td style={{ textAlign: 'center' }}>
-                            {a.paletas_auditadas} / {a.paletas_esperadas}
-                          </td>
-                          <td style={{ textAlign: 'center', fontWeight: 700, color: isComplete ? 'var(--color-success)' : 'var(--color-warning)' }}>
-                            {a.porcentaje_eri}%
-                          </td>
-                          <td style={{ textAlign: 'center' }}>
-                            <span
-                              style={{
-                                display: 'inline-block',
-                                padding: '2px 8px',
-                                borderRadius: '4px',
-                                fontSize: '11px',
-                                fontWeight: 700,
-                                backgroundColor: isComplete
-                                  ? 'var(--color-status-green-bg)'
-                                  : 'rgba(188, 121, 31, 0.12)',
-                                color: isComplete
-                                  ? 'var(--color-success)'
-                                  : 'var(--color-warning)',
-                                border: isComplete
-                                  ? '1px solid var(--color-status-green-border)'
-                                  : '1px solid rgba(188, 121, 31, 0.3)'
-                              }}
-                            >
-                              {isComplete ? 'COMPLETADA' : 'PARCIAL'}
-                            </span>
-                          </td>
-                          <td style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>
-                            {a.observaciones || '—'}
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
           </div>
         </div>
       )}
-    </main>
+
+      {/* Salir sin cerrar */}
+      {confirmExit && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="au-exit-title">
+          <div className="modal-window confirm-dialog">
+            <h2 id="au-exit-title" className="confirm-title">
+              ¿Salir sin cerrar la auditoría?
+            </h2>
+            <p className="confirm-text">
+              Las lecturas de esta auditoría no se guardan en el historial hasta que la cierres, y no podrás retomarla
+              desde esta pantalla.
+            </p>
+            <div className="confirm-actions">
+              <button type="button" className="button secondary" onClick={() => setConfirmExit(false)}>
+                Seguir auditando
+              </button>
+              <button
+                type="button"
+                className="button danger"
+                onClick={() => {
+                  setConfirmExit(false)
+                  setActiveSession(null)
+                  setSelectedProductId(null)
+                  setSuccessMsg(null)
+                }}
+              >
+                Salir sin cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
   )
 }

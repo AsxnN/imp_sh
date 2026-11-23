@@ -15,6 +15,9 @@ export type ContainerPhotoType =
 
 export interface ContainerPhoto {
   id: string
+  /** Ruta en el bucket contenedores-fotos (fotos subidas desde la app) */
+  path?: string
+  /** Enlace temporal para ver la foto, o enlace externo */
   url: string
   tipo: ContainerPhotoType
   caption: string

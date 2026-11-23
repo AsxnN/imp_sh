@@ -145,6 +145,9 @@ export const receptionService = {
           fecha_emision,
           tipo_contenedor,
           volumen_ocupado_m3,
+          numero_oc_erp,
+          oc_erp_path,
+          aprobador:aprobado_por ( nombre_completo ),
           proveedor ( id_proveedor, razon_social ),
           detalle_orden (
             id_detalle,
@@ -181,6 +184,9 @@ export const receptionService = {
         return data.map((ord: any) => ({
           id_orden: ord.id_orden,
           numero_orden: ord.numero_orden,
+          numero_oc_erp: ord.numero_oc_erp ?? null,
+          oc_erp_path: ord.oc_erp_path ?? null,
+          aprobado_por_nombre: ord.aprobador?.nombre_completo ?? null,
           id_proveedor: ord.id_proveedor,
           estado: ord.estado,
           fecha_emision: ord.fecha_emision,

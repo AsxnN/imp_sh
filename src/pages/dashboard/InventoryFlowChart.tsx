@@ -1,374 +1,175 @@
-import { useState, useMemo, useRef } from 'react'
+import { useMemo, useState } from 'react'
 
-export interface DailyFlowPoint {
-  date: string
+export interface FlowBucket {
+  key: string
+  /** Etiqueta corta del eje (ej. "18 nov", "Sem. 12 nov") */
   label: string
+  /** Etiqueta larga para el tooltip */
+  longLabel: string
   entradas: number
   salidas: number
 }
 
 interface Props {
-  data7Days?: DailyFlowPoint[]
-  data4Weeks?: DailyFlowPoint[]
+  days: FlowBucket[]
+  weeks: FlowBucket[]
+  loading?: boolean
+  onOpenMovements?: () => void
 }
 
-export function InventoryFlowChart({ data7Days, data4Weeks }: Props) {
+const fmt = (n: number) => n.toLocaleString('es-PE', { maximumFractionDigits: 0 })
+
+/** Escala "agradable" para el eje Y (1, 2, 5 × 10^n). */
+function niceMax(value: number) {
+  if (value <= 0) return 10
+  const exp = Math.pow(10, Math.floor(Math.log10(value)))
+  const f = value / exp
+  const nice = f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10
+  return nice * exp
+}
+
+export function InventoryFlowChart({ days, weeks, loading, onOpenMovements }: Props) {
   const [period, setPeriod] = useState<'7d' | '4w'>('7d')
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null)
-  const containerRef = useRef<HTMLDivElement>(null)
+  const [hover, setHover] = useState<number | null>(null)
+  const data = period === '7d' ? days : weeks
 
-  // Datos base por defecto
-  const default7Days: DailyFlowPoint[] = useMemo(() => [
-    { date: '03 Nov', label: 'Lunes 03', entradas: 4200, salidas: 3100 },
-    { date: '04 Nov', label: 'Martes 04', entradas: 6800, salidas: 4200 },
-    { date: '05 Nov', label: 'Miércoles 05', entradas: 5100, salidas: 4900 },
-    { date: '06 Nov', label: 'Jueves 06', entradas: 8900, salidas: 5300 },
-    { date: '07 Nov', label: 'Viernes 07', entradas: 7400, salidas: 6100 },
-    { date: '08 Nov', label: 'Sábado 08', entradas: 3600, salidas: 2800 },
-    { date: '09 Nov', label: 'Domingo 09', entradas: 5800, salidas: 3900 }
-  ], [])
+  const totals = useMemo(
+    () => data.reduce((acc, d) => ({ in: acc.in + d.entradas, out: acc.out + d.salidas }), { in: 0, out: 0 }),
+    [data],
+  )
+  const max = niceMax(Math.max(0, ...data.map((d) => Math.max(d.entradas, d.salidas))))
+  const isEmpty = !loading && totals.in === 0 && totals.out === 0
 
-  const default4Weeks: DailyFlowPoint[] = useMemo(() => [
-    { date: 'Sem 1', label: 'Semana 1 (Oct)', entradas: 28500, salidas: 22100 },
-    { date: 'Sem 2', label: 'Semana 2 (Oct)', entradas: 34200, salidas: 27900 },
-    { date: 'Sem 3', label: 'Semana 3 (Oct)', entradas: 31800, salidas: 29400 },
-    { date: 'Sem 4', label: 'Semana 4 (Nov)', entradas: 41800, salidas: 30300 }
-  ], [])
+  // Geometría SVG
+  const W = 640
+  const H = 220
+  const pad = { top: 12, right: 8, bottom: 28, left: 48 }
+  const cw = W - pad.left - pad.right
+  const ch = H - pad.top - pad.bottom
+  const slot = data.length ? cw / data.length : cw
+  const barW = Math.min(22, (slot - 14) / 2)
+  const y = (v: number) => pad.top + ch - (v / max) * ch
+  const ticks = [0, max / 2, max]
 
-  const activeData = period === '7d' ? (data7Days || default7Days) : (data4Weeks || default4Weeks)
-
-  // Totales acumulados
-  const totalEntradas = useMemo(() => activeData.reduce((acc, d) => acc + d.entradas, 0), [activeData])
-  const totalSalidas = useMemo(() => activeData.reduce((acc, d) => acc + d.salidas, 0), [activeData])
-  const balanceNeto = totalEntradas - totalSalidas
-
-  // Dimensiones del gráfico SVG
-  const width = 640
-  const height = 240
-  const padding = { top: 20, right: 24, bottom: 32, left: 44 }
-  const chartW = width - padding.left - padding.right
-  const chartH = height - padding.top - padding.bottom
-
-  // Escalas
-  const maxVal = useMemo(() => {
-    const highest = Math.max(...activeData.map((d) => Math.max(d.entradas, d.salidas)), 1000)
-    return Math.ceil(highest * 1.15 / 1000) * 1000
-  }, [activeData])
-
-  const getX = (idx: number) => {
-    if (activeData.length <= 1) return padding.left + chartW / 2
-    return padding.left + (idx / (activeData.length - 1)) * chartW
+  const barPath = (x: number, v: number) => {
+    const h = Math.max(0, (v / max) * ch)
+    if (h < 1) return ''
+    const r = Math.min(4, h, barW / 2)
+    const top = pad.top + ch - h
+    const base = pad.top + ch
+    return `M${x},${base} V${top + r} Q${x},${top} ${x + r},${top} H${x + barW - r} Q${x + barW},${top} ${x + barW},${top + r} V${base} Z`
   }
 
-  const getY = (val: number) => {
-    return padding.top + chartH - (val / maxVal) * chartH
-  }
-
-  // Generar trazados de curvas Bézier suaves
-  const { pathEntradas, areaEntradas, pathSalidas } = useMemo(() => {
-    if (activeData.length === 0) return { pathEntradas: '', areaEntradas: '', pathSalidas: '' }
-
-    const ptsEntradas = activeData.map((d, i) => ({ x: getX(i), y: getY(d.entradas) }))
-    const ptsSalidas = activeData.map((d, i) => ({ x: getX(i), y: getY(d.salidas) }))
-
-    const createSpline = (pts: { x: number; y: number }[]) => {
-      if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`
-      let path = `M ${pts[0].x} ${pts[0].y}`
-      for (let i = 0; i < pts.length - 1; i++) {
-        const p0 = pts[i === 0 ? 0 : i - 1]
-        const p1 = pts[i]
-        const p2 = pts[i + 1]
-        const p3 = pts[i + 2 >= pts.length ? pts.length - 1 : i + 2]
-        const cp1x = p1.x + (p2.x - p0.x) / 6
-        const cp1y = p1.y + (p2.y - p0.y) / 6
-        const cp2x = p2.x - (p3.x - p1.x) / 6
-        const cp2y = p2.y - (p3.y - p1.y) / 6
-        path += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`
-      }
-      return path
-    }
-
-    const pathE = createSpline(ptsEntradas)
-    const pathS = createSpline(ptsSalidas)
-
-    const areaE = `${pathE} L ${ptsEntradas[ptsEntradas.length - 1].x} ${padding.top + chartH} L ${ptsEntradas[0].x} ${padding.top + chartH} Z`
-
-    return { pathEntradas: pathE, areaEntradas: areaE, pathSalidas: pathS }
-  }, [activeData, maxVal])
-
-  // Mouse interaction
-  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect()
-    const mouseX = ((e.clientX - rect.left) / rect.width) * width - padding.left
-    const segmentWidth = chartW / (activeData.length - 1)
-    const index = Math.round(mouseX / segmentWidth)
-    if (index >= 0 && index < activeData.length) {
-      setHoverIndex(index)
-    }
-  }
-
-  const handleMouseLeave = () => {
-    setHoverIndex(null)
-  }
-
-  const hoveredPoint = hoverIndex !== null ? activeData[hoverIndex] : null
+  const hovered = hover !== null ? data[hover] : null
 
   return (
-    <div
-      ref={containerRef}
-      className="panel"
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '14px',
-        padding: '20px',
-        background: 'var(--color-surface)',
-        border: '1px solid var(--color-border)',
-        borderRadius: '8px',
-        position: 'relative'
-      }}
-    >
-      {/* Cabecera del Gráfico con Totales y Selector de Período */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
+    <section className="dash-panel dash-flow" aria-labelledby="dash-flow-title">
+      <header className="dash-panel-head">
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <h2 className="section-title" style={{ margin: 0, fontSize: '16px', color: 'var(--color-brand-deep-text)' }}>
-              Flujo de inventario en Operaciones y despacho
-            </h2>
-            <span
-              style={{
-                fontSize: '11px',
-                fontWeight: 700,
-                padding: '2px 8px',
-                borderRadius: '12px',
-                background: balanceNeto >= 0 ? '#EAF5ED' : '#FDF2F0',
-                color: balanceNeto >= 0 ? 'var(--color-success)' : 'var(--color-danger)',
-                border: `1px solid ${balanceNeto >= 0 ? '#CBE5D3' : '#F8CECA'}`
-              }}
-            >
-              {balanceNeto >= 0 ? `+${balanceNeto.toLocaleString('es-PE')} neto` : `${balanceNeto.toLocaleString('es-PE')} neto`}
-            </span>
-          </div>
-          <p className="muted" style={{ margin: '2px 0 0 0', fontSize: '12px' }}>
-            Comparativa temporal de entradas físicas por importación vs salidas despachadas hacia agencias.
-          </p>
+          <h2 id="dash-flow-title" className="dash-panel-title">Entradas y salidas</h2>
+          <p className="dash-panel-sub">Unidades registradas en el kardex</p>
         </div>
-
-        {/* Botones de Selección de Período */}
-        <div style={{ display: 'flex', gap: '4px', background: 'var(--color-canvas)', padding: '3px', borderRadius: '6px', border: '1px solid var(--color-border)' }}>
-          <button
-            type="button"
-            onClick={() => setPeriod('7d')}
-            style={{
-              padding: '4px 10px',
-              fontSize: '11px',
-              fontWeight: 600,
-              borderRadius: '4px',
-              border: 0,
-              background: period === '7d' ? 'var(--color-surface)' : 'transparent',
-              color: period === '7d' ? 'var(--color-brand-deep)' : 'var(--color-text-secondary)',
-              boxShadow: period === '7d' ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
-              cursor: 'pointer'
-            }}
-          >
-            Últimos 7 días
+        <div className="dash-segmented" role="group" aria-label="Periodo">
+          <button type="button" aria-pressed={period === '7d'} onClick={() => setPeriod('7d')}>
+            7 días
           </button>
-          <button
-            type="button"
-            onClick={() => setPeriod('4w')}
-            style={{
-              padding: '4px 10px',
-              fontSize: '11px',
-              fontWeight: 600,
-              borderRadius: '4px',
-              border: 0,
-              background: period === '4w' ? 'var(--color-surface)' : 'transparent',
-              color: period === '4w' ? 'var(--color-brand-deep)' : 'var(--color-text-secondary)',
-              boxShadow: period === '4w' ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
-              cursor: 'pointer'
-            }}
-          >
-            Últimas 4 semanas
+          <button type="button" aria-pressed={period === '4w'} onClick={() => setPeriod('4w')}>
+            4 semanas
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Métricas Resumen y Leyenda */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px', padding: '8px 12px', background: 'var(--color-canvas)', borderRadius: '6px' }}>
-        <div style={{ display: 'flex', gap: '20px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <div style={{ width: '10px', height: '10px', borderRadius: '50%', background: 'var(--color-brand)' }} />
-            <div>
-              <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)', display: 'block' }}>Entradas (Recepción)</span>
-              <strong style={{ fontSize: '13px', color: 'var(--color-text-primary)' }}>{totalEntradas.toLocaleString('es-PE')} unid</strong>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <div style={{ width: '10px', height: '10px', borderRadius: '50%', background: 'var(--color-brand-deep)' }} />
-            <div>
-              <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)', display: 'block' }}>Salidas (Despacho)</span>
-              <strong style={{ fontSize: '13px', color: 'var(--color-text-primary)' }}>{totalSalidas.toLocaleString('es-PE')} unid</strong>
-            </div>
-          </div>
-        </div>
-
-        <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-          Pasa el cursor sobre la curva para ver el detalle diario
+      <div className="dash-flow-legend">
+        <span className="dash-legend-item">
+          <span className="dash-swatch dash-swatch-in" aria-hidden="true" />
+          Entradas <strong>{loading ? '…' : fmt(totals.in)}</strong>
+        </span>
+        <span className="dash-legend-item">
+          <span className="dash-swatch dash-swatch-out" aria-hidden="true" />
+          Salidas <strong>{loading ? '…' : fmt(totals.out)}</strong>
         </span>
       </div>
 
-      {/* Gráfico SVG Interactivo */}
-      <div style={{ position: 'relative', width: '100%' }}>
-        <svg
-          viewBox={`0 0 ${width} ${height}`}
-          style={{ width: '100%', height: 'auto', display: 'block', overflow: 'visible', cursor: 'crosshair' }}
-          onMouseMove={handleMouseMove}
-          onMouseLeave={handleMouseLeave}
-        >
-          <defs>
-            <linearGradient id="flowAreaGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--color-brand)" stopOpacity="0.22" />
-              <stop offset="100%" stopColor="var(--color-brand)" stopOpacity="0.0" />
-            </linearGradient>
-          </defs>
-
-          {/* Líneas Guía Horizontales */}
-          {[0, 0.25, 0.5, 0.75, 1].map((pct) => {
-            const y = padding.top + chartH * (1 - pct)
-            const val = Math.round(maxVal * pct)
-            return (
-              <g key={pct}>
-                <line
-                  x1={padding.left}
-                  y1={y}
-                  x2={width - padding.right}
-                  y2={y}
-                  stroke="var(--color-border)"
-                  strokeDasharray={pct === 0 ? 'none' : '3 3'}
-                  strokeWidth="1"
-                />
-                <text
-                  x={padding.left - 8}
-                  y={y + 4}
-                  textAnchor="end"
-                  fontSize="10"
-                  fill="var(--color-text-secondary)"
-                  fontFamily="monospace"
-                >
-                  {val >= 1000 ? `${(val / 1000).toFixed(0)}k` : val}
+      {isEmpty ? (
+        <div className="dash-empty">
+          <p>No hubo entradas ni salidas en este periodo.</p>
+          {onOpenMovements && (
+            <button type="button" className="dash-link" onClick={onOpenMovements}>
+              Ver historial de movimientos
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="dash-flow-plot" onMouseLeave={() => setHover(null)}>
+          <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Entradas ${fmt(totals.in)} y salidas ${fmt(totals.out)} unidades`}>
+            {ticks.map((t) => (
+              <g key={t}>
+                <line x1={pad.left} x2={W - pad.right} y1={y(t)} y2={y(t)} className={t === 0 ? 'dash-axis' : 'dash-grid'} />
+                <text x={pad.left - 8} y={y(t) + 4} textAnchor="end" className="dash-tick">
+                  {fmt(t)}
                 </text>
               </g>
-            )
-          })}
-
-          {/* Área sombreada bajo la curva de entradas */}
-          <path d={areaEntradas} fill="url(#flowAreaGrad)" />
-
-          {/* Curva de Salidas (Línea roja discontinua suave) */}
-          <path
-            d={pathSalidas}
-            fill="none"
-            stroke="var(--color-brand-deep)"
-            strokeWidth="2.5"
-            strokeDasharray="4 2"
-          />
-
-          {/* Curva de Entradas (Línea continua turquesa principal) */}
-          <path
-            d={pathEntradas}
-            fill="none"
-            stroke="var(--color-brand)"
-            strokeWidth="2.5"
-          />
-
-          {/* Etiquetas del Eje X */}
-          {activeData.map((d, i) => (
-            <text
-              key={d.date}
-              x={getX(i)}
-              y={height - 8}
-              textAnchor="middle"
-              fontSize="11"
-              fill={hoverIndex === i ? 'var(--color-brand-deep)' : 'var(--color-text-secondary)'}
-              fontWeight={hoverIndex === i ? 700 : 500}
+            ))}
+            {data.map((d, i) => {
+              const x0 = pad.left + i * slot + (slot - (barW * 2 + 2)) / 2
+              return (
+                <g key={d.key}>
+                  {hover === i && <rect x={pad.left + i * slot} y={pad.top} width={slot} height={ch} className="dash-hover-band" />}
+                  <path d={barPath(x0, d.entradas)} className="dash-bar-in" />
+                  <path d={barPath(x0 + barW + 2, d.salidas)} className="dash-bar-out" />
+                  <text x={pad.left + i * slot + slot / 2} y={H - 8} textAnchor="middle" className="dash-tick">
+                    {d.label}
+                  </text>
+                  <rect
+                    x={pad.left + i * slot}
+                    y={pad.top}
+                    width={slot}
+                    height={ch}
+                    fill="transparent"
+                    onMouseEnter={() => setHover(i)}
+                  />
+                </g>
+              )
+            })}
+          </svg>
+          {hovered && hover !== null && (
+            <div
+              className="dash-tooltip"
+              style={{ left: `${((pad.left + hover * slot + slot / 2) / W) * 100}%` }}
+              role="status"
             >
-              {d.date}
-            </text>
-          ))}
-
-          {/* Cursor Vertical Interactivo */}
-          {hoverIndex !== null && (
-            <g>
-              <line
-                x1={getX(hoverIndex)}
-                y1={padding.top}
-                x2={getX(hoverIndex)}
-                y2={padding.top + chartH}
-                stroke="var(--color-text-primary)"
-                strokeDasharray="2 2"
-                strokeWidth="1.5"
-              />
-              {/* Punto Entradas */}
-              <circle
-                cx={getX(hoverIndex)}
-                cy={getY(activeData[hoverIndex].entradas)}
-                r="5"
-                fill="var(--color-brand)"
-                stroke="#FFFFFF"
-                strokeWidth="2"
-              />
-              {/* Punto Salidas */}
-              <circle
-                cx={getX(hoverIndex)}
-                cy={getY(activeData[hoverIndex].salidas)}
-                r="5"
-                fill="var(--color-brand-deep)"
-                stroke="#FFFFFF"
-                strokeWidth="2"
-              />
-            </g>
+              <strong>{hovered.longLabel}</strong>
+              <span>
+                <span className="dash-swatch dash-swatch-in" aria-hidden="true" /> Entradas {fmt(hovered.entradas)}
+              </span>
+              <span>
+                <span className="dash-swatch dash-swatch-out" aria-hidden="true" /> Salidas {fmt(hovered.salidas)}
+              </span>
+            </div>
           )}
-        </svg>
+        </div>
+      )}
 
-        {/* Tooltip Flotante */}
-        {hoveredPoint && hoverIndex !== null && (
-          <div
-            style={{
-              position: 'absolute',
-              top: '10px',
-              left: `${Math.min(80, Math.max(10, (hoverIndex / (activeData.length - 1)) * 100))}%`,
-              transform: 'translateX(-50%)',
-              background: 'var(--color-surface)',
-              border: '1px solid var(--color-border)',
-              borderRadius: '6px',
-              padding: '8px 12px',
-              boxShadow: '0 4px 12px rgba(0,0,0,0.1)',
-              pointerEvents: 'none',
-              zIndex: 10,
-              minWidth: '150px'
-            }}
-          >
-            <strong style={{ fontSize: '12px', color: 'var(--color-text-primary)', display: 'block', borderBottom: '1px solid var(--color-border)', paddingBottom: '4px', marginBottom: '4px' }}>
-              {hoveredPoint.label}
-            </strong>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', marginBottom: '2px' }}>
-              <span style={{ color: 'var(--color-brand)', fontWeight: 600 }}>Entradas:</span>
-              <strong style={{ fontFamily: 'monospace' }}>{hoveredPoint.entradas.toLocaleString('es-PE')} unid</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', marginBottom: '2px' }}>
-              <span style={{ color: 'var(--color-brand-deep-text)', fontWeight: 600 }}>Salidas:</span>
-              <strong style={{ fontFamily: 'monospace' }}>{hoveredPoint.salidas.toLocaleString('es-PE')} unid</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', borderTop: '1px dashed var(--color-border)', paddingTop: '3px', marginTop: '3px' }}>
-              <span style={{ color: 'var(--color-text-secondary)' }}>Neto diario:</span>
-              <strong style={{ fontFamily: 'monospace', color: hoveredPoint.entradas >= hoveredPoint.salidas ? 'var(--color-success)' : 'var(--color-danger)' }}>
-                {hoveredPoint.entradas >= hoveredPoint.salidas ? `+${(hoveredPoint.entradas - hoveredPoint.salidas).toLocaleString('es-PE')}` : (hoveredPoint.entradas - hoveredPoint.salidas).toLocaleString('es-PE')}
-              </strong>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
+      {/* Vista de tabla para lectores de pantalla */}
+      <table className="visually-hidden">
+        <caption>Entradas y salidas por periodo</caption>
+        <thead>
+          <tr>
+            <th scope="col">Periodo</th>
+            <th scope="col">Entradas</th>
+            <th scope="col">Salidas</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.map((d) => (
+            <tr key={d.key}>
+              <th scope="row">{d.longLabel}</th>
+              <td>{d.entradas}</td>
+              <td>{d.salidas}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
   )
 }

@@ -40,6 +40,9 @@ export function ReceptionLiquidationView({
   const [observaciones, setObservaciones] = useState(receptionState.observaciones_liquidacion || '')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [tagFilter, setTagFilter] = useState<'LIBERAR' | 'USADOS' | 'ALL'>('LIBERAR')
+  const [tagLimit, setTagLimit] = useState(50)
 
   // 1. Calcular totales proyectados vs recepcionados
   const totalProyectado = useMemo(() => {
@@ -85,7 +88,7 @@ export function ReceptionLiquidationView({
             uid_tag: cleanUid,
             producto_sku: item.sku,
             producto_nombre: item.nombre,
-            tipo: received.tipo === 'PUCHO' ? 'Pucho suelto' : 'Paleta completa',
+            tipo: received.tipo === 'PUCHO' ? 'Pucho' : 'Completa',
             cajas: received.cajas,
             unidades: received.unidades,
             usado: true,
@@ -96,7 +99,7 @@ export function ReceptionLiquidationView({
             uid_tag: cleanUid,
             producto_sku: item.sku,
             producto_nombre: item.nombre,
-            tipo: item.tipo === 'PUCHO' ? 'Pucho previsto' : 'Paleta completa',
+            tipo: item.tipo === 'PUCHO' ? 'Pucho' : 'Completa',
             cajas: item.cajas,
             unidades: item.unidades,
             usado: false,
@@ -133,7 +136,7 @@ export function ReceptionLiquidationView({
             uid_tag: cleanUid,
             producto_sku: 'RESERVA',
             producto_nombre: 'Etiqueta de contingencia de Operaciones',
-            tipo: 'Reserva Operaciones',
+            tipo: 'Reserva',
             cajas: 0,
             unidades: 0,
             usado: false,
@@ -184,369 +187,332 @@ export function ReceptionLiquidationView({
     }
   }
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      {/* 1. Barra de Navegación y Título */}
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '12px',
-          paddingBottom: '16px',
-          borderBottom: '1px solid var(--color-border)'
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <button
-            type="button"
-            className="button secondary"
-            onClick={onBack}
-            disabled={isSubmitting}
-            style={{ fontSize: '13px', padding: '6px 12px' }}
-          >
-            {isAlreadyLiquidated ? '← Volver al resumen de la orden' : '← Volver a la descarga'}
-          </button>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <h1 className="page-title" style={{ margin: 0, fontSize: '22px', color: 'var(--color-brand-deep-text)' }}>
-                Liquidación y conciliación: Orden {order.numero_orden}
-              </h1>
-              {isAlreadyLiquidated && (
-                <span
-                  style={{
-                    background: '#EAF5ED',
-                    color: 'var(--color-success)',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    padding: '3px 8px',
-                    borderRadius: '4px'
-                  }}
-                >
-                  Acta formalizada · Solo consulta
-                </span>
-              )}
-            </div>
-            <p className="muted" style={{ margin: '2px 0 0 0', fontSize: '13px' }}>
-              {isAlreadyLiquidated
-                ? 'Acta oficial de descarga, balance final de inventario y estado de códigos correlativos.'
-                : 'Cierre formal de la descarga, conciliación de inventario y liberación de códigos correlativos no utilizados.'}
-            </p>
-          </div>
-        </div>
-      </div>
+  const num = (n: number) => n.toLocaleString('es-PE')
+  const DICTAMEN: Record<typeof dictamen, { titulo: string; tone: string }> = {
+    COMPLETA: { titulo: 'Recepción completa', tone: 'is-success' },
+    FALTANTES: { titulo: 'Recepción con faltantes', tone: 'is-warning' },
+    SOBRANTES: { titulo: 'Recepción con sobrantes', tone: 'is-brand' }
+  }
+  const dict = DICTAMEN[dictamen]
+  // Las órdenes recibidas antes de la migración 202611190002 no tienen paletas ligadas en la base
+  const sinRegistroLocal =
+    isAlreadyLiquidated && receptionState.paletas_recibidas.length === 0 && !receptionState.contenedor_confirmado
 
-      {isAlreadyLiquidated && (
-        <div
-          style={{
-            padding: '12px 16px',
-            borderRadius: '6px',
-            background: '#EAF5ED',
-            border: '1px solid var(--color-success)',
-            color: 'var(--color-success)',
-            fontSize: '13px',
-            fontWeight: 600
-          }}
-        >
-          ✓ Acta de liquidación cerrada: Esta orden fue liquidada formalmente{receptionState.fecha_liquidacion ? ` el ${new Date(receptionState.fecha_liquidacion).toLocaleString('es-PE')}` : ''}. Los datos de inventario y los códigos liberados se encuentran registrados y son inmutables.
+  // Resumen por producto (pedido frente a recibido, tags usados y por liberar)
+  const porProducto = Array.from(
+    (order.detalles ?? []).reduce((map, d) => {
+      const prev = map.get(d.id_producto)
+      if (prev) {
+        prev.pedidas += Number(d.cantidad_pedida) || 0
+        prev.lineas += 1
+      } else {
+        map.set(d.id_producto, {
+          id: d.id_producto,
+          sku: d.producto?.sku ?? '',
+          nombre: d.producto?.nombre ?? d.producto?.sku ?? 'Producto',
+          pedidas: Number(d.cantidad_pedida) || 0,
+          lineas: 1
+        })
+      }
+      return map
+    }, new Map<number, { id: number; sku: string; nombre: string; pedidas: number; lineas: number }>()).values()
+  ).map((p) => {
+    const filas = codeAuditRows.filter((r) => r.producto_sku === p.sku)
+    return {
+      ...p,
+      recibidas: receptionState.paletas_recibidas.filter((x) => x.id_producto === p.id).reduce((acc, x) => acc + x.unidades, 0),
+      usados: filas.filter((r) => r.usado).length,
+      liberar: filas.filter((r) => !r.usado).length
+    }
+  })
+  const reservaSinUsar = codeAuditRows.filter((r) => !r.usado && r.producto_sku === 'RESERVA').length
+
+  const tagsVisibles = codeAuditRows.filter((r) => (tagFilter === 'ALL' ? true : tagFilter === 'USADOS' ? r.usado : !r.usado))
+  const fechaLiq = receptionState.fecha_liquidacion
+    ? new Date(receptionState.fecha_liquidacion).toLocaleString('es-PE', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : null
+
+  return (
+    <section className="rc-order rc-liq" aria-labelledby="rc-liq-title">
+      <button type="button" className="link-back" onClick={onBack} disabled={isSubmitting}>
+        Volver a la orden {order.numero_orden}
+      </button>
+
+      <header className="page-head">
+        <div>
+          <h1 id="rc-liq-title" className="page-title">
+            {isAlreadyLiquidated ? `Acta de liquidación de ${order.numero_orden}` : `Liquidar la orden ${order.numero_orden}`}
+          </h1>
+          <ul className="pf-meta">
+            <li>
+              Contenedor{' '}
+              {receptionState.numero_contenedor_seleccionado ?? <span className="loc-warn">sin registro</span>}
+            </li>
+            {fechaLiq && <li>Liquidada el {fechaLiq}</li>}
+            <li>{order.proveedor?.nombre || order.proveedor?.razon_social || 'Sin proveedor'}</li>
+          </ul>
         </div>
-      )}
+      </header>
 
       {errorMsg && (
-        <div
-          style={{
-            padding: '10px 14px',
-            borderRadius: '6px',
-            background: '#FDF2F0',
-            border: '1px solid var(--color-danger)',
-            color: 'var(--color-danger)',
-            fontSize: '13px'
-          }}
-        >
-          {errorMsg}
+        <div className="notice-bar is-danger" role="alert">
+          <span>{errorMsg}</span>
+          <button type="button" className="notice-bar-close" onClick={() => setErrorMsg(null)}>
+            Cerrar
+          </button>
         </div>
       )}
 
-      {/* 2. Tarjeta del Dictamen de Conciliación */}
-      <div
-        className="panel"
-        style={{
-          padding: '20px',
-          borderRadius: '8px',
-          background:
-            dictamen === 'COMPLETA' ? '#F2F8F4' : dictamen === 'FALTANTES' ? '#FFFBF0' : '#F0F7FB',
-          border: `1px solid ${
-            dictamen === 'COMPLETA'
-              ? 'var(--color-success)'
-              : dictamen === 'FALTANTES'
-              ? 'var(--color-warning)'
-              : 'var(--color-brand)'
-          }`
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px' }}>
-          <div>
-            <span
-              style={{
-                fontSize: '11px',
-                fontWeight: 700,
-                textTransform: 'uppercase',
-                color:
-                  dictamen === 'COMPLETA'
-                    ? 'var(--color-success)'
-                    : dictamen === 'FALTANTES'
-                    ? 'var(--color-warning)'
-                    : 'var(--color-brand)'
-              }}
-            >
-              Dictamen oficial de Operaciones:
-            </span>
-            <h2 style={{ margin: '4px 0 0 0', fontSize: '18px', color: 'var(--color-brand-deep-text)' }}>
-              {dictamen === 'COMPLETA' && 'Recepción completa y conforme'}
-              {dictamen === 'FALTANTES' && 'Recepción incompleta con faltantes de proveedor'}
-              {dictamen === 'SOBRANTES' && 'Recepción con excedentes / sobrantes'}
-            </h2>
-            <p style={{ margin: '6px 0 0 0', fontSize: '13px', color: 'var(--color-text-primary)', lineHeight: '1.4' }}>
-              Se proyectaron <strong>{totalProyectado.toLocaleString('es-PE')} unidades</strong>. Se recepcionaron físicamente en Operaciones <strong>{totalRecepcionado.toLocaleString('es-PE')} unidades</strong>.
-              {diferencia !== 0 && (
-                <span style={{ fontWeight: 600, marginLeft: '6px' }}>
-                  Diferencia neta: {diferencia > 0 ? `+${diferencia.toLocaleString('es-PE')}` : diferencia.toLocaleString('es-PE')} unidades.
-                </span>
-              )}
-            </p>
-          </div>
+      {sinRegistroLocal ? (
+        <p className="mi-alert is-warning" role="status">
+          Esta orden se liquidó antes de que cada paleta quedara ligada a su orden, así que no hay acta en la base.
+          Para ver lo que entró, consulta Inventario o el historial de Movimientos.
+        </p>
+      ) : (
+      <>
+      {/* Dictamen */}
+      <section className={`rc-verdict ${dict.tone}`} aria-labelledby="rc-verdict-title">
+        <p className="rc-verdict-label">{isAlreadyLiquidated ? 'Dictamen' : 'Dictamen según lo registrado'}</p>
+        <h2 id="rc-verdict-title" className="rc-verdict-title">
+          {dict.titulo}
+        </h2>
+        <p className="rc-verdict-text">
+          Se pidieron <strong>{num(totalProyectado)}</strong> unidades y se recibieron <strong>{num(totalRecepcionado)}</strong>
+          {diferencia === 0
+            ? '.'
+            : diferencia < 0
+              ? `: faltan ${num(Math.abs(diferencia))}.`
+              : `: sobran ${num(diferencia)}.`}
+        </p>
+      </section>
 
-          <div
-            style={{
-              padding: '6px 14px',
-              borderRadius: '6px',
-              background: 'var(--color-surface)',
-              border: '1px solid var(--color-border)',
-              textAlign: 'right'
-            }}
-          >
-            <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: 600 }}>Contenedor en garita:</span>
-            <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--color-brand-deep-text)' }}>
-              {receptionState.numero_contenedor_seleccionado || 'General'}
-            </div>
-          </div>
+      <dl className="kpi-strip" aria-label="Balance de la orden">
+        <div className="kpi">
+          <dt className="kpi-label">Unidades pedidas</dt>
+          <dd className="kpi-value">{num(totalProyectado)}</dd>
+          <dd className="kpi-context">{(order.detalles ?? []).length} productos</dd>
         </div>
-      </div>
-
-      {/* 3. Tabla de Auditoría Código por Código */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-        <div>
-          <h2 className="section-title" style={{ margin: 0, fontSize: '16px', color: 'var(--color-brand-deep-text)' }}>
-            Auditoría de códigos correlativos ({codeAuditRows.length} códigos analizados)
-          </h2>
-          <p className="muted" style={{ margin: '2px 0 0 0', fontSize: '12px' }}>
-            Los códigos no utilizados serán desvinculados de inmediato para que la siguiente orden pueda utilizarlos sin dejar vacíos correlativos.
-          </p>
+        <div className="kpi">
+          <dt className="kpi-label">Unidades recibidas</dt>
+          <dd className="kpi-value">{num(totalRecepcionado)}</dd>
+          <dd className="kpi-context">En {num(receptionState.paletas_recibidas.length)} paletas</dd>
         </div>
+        <div className="kpi">
+          <dt className="kpi-label">Tags usados</dt>
+          <dd className="kpi-value">{num(codigosUtilizadosCount)}</dd>
+          <dd className="kpi-context">Quedan activos en el almacén</dd>
+        </div>
+        <div className="kpi">
+          <dt className="kpi-label">{isAlreadyLiquidated ? 'Tags liberados' : 'Tags por liberar'}</dt>
+          <dd className="kpi-value">{num(codigosALiberar.length)}</dd>
+          <dd className="kpi-context">Quedan libres para otras órdenes</dd>
+        </div>
+      </dl>
 
-        <div className="table-wrap" style={{ margin: 0 }}>
-          <table>
+      {/* Por producto */}
+      <section className="loc-panel" aria-labelledby="rc-liq-products">
+        <h2 id="rc-liq-products" className="loc-panel-title">
+          Por producto
+        </h2>
+        <div className="table-wrap">
+          <table className="mp-table">
             <thead>
               <tr>
-                <th>Código RFID / Tag</th>
-                <th>Producto destino</th>
-                <th>Tipo / Carga</th>
-                <th style={{ textAlign: 'right' }}>Cajas</th>
-                <th style={{ textAlign: 'right' }}>Unidades</th>
-                <th>Estado final</th>
-                <th>Destino tras liquidación</th>
+                <th scope="col">Producto</th>
+                <th scope="col" className="num-col">
+                  Pedidas
+                </th>
+                <th scope="col" className="num-col">
+                  Recibidas
+                </th>
+                <th scope="col" className="num-col">
+                  Diferencia
+                </th>
+                <th scope="col" className="num-col">
+                  Tags usados
+                </th>
+                <th scope="col" className="num-col">
+                  {isAlreadyLiquidated ? 'Liberados' : 'Por liberar'}
+                </th>
               </tr>
             </thead>
             <tbody>
-              {codeAuditRows.map((r) => (
-                <tr key={r.uid_tag} style={{ background: r.usado ? 'transparent' : 'rgba(188, 121, 31, 0.04)' }}>
-                  <td>
-                    <span
-                      style={{
-                        fontFamily: 'monospace',
-                        fontWeight: 700,
-                        padding: '2px 6px',
-                        borderRadius: '4px',
-                        background: r.usado ? 'var(--color-brand-soft)' : 'var(--color-canvas)',
-                        color: r.usado ? 'var(--color-brand)' : 'var(--color-text-secondary)'
-                      }}
-                    >
-                      {r.uid_tag}
-                    </span>
-                  </td>
-                  <td>
-                    <strong style={{ color: 'var(--color-text-primary)' }}>{r.producto_sku}</strong>
-                    <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                      {r.producto_nombre}
-                    </div>
-                  </td>
-                  <td>{r.tipo}</td>
-                  <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>
-                    {r.cajas > 0 ? `${r.cajas} cajas` : '-'}
-                  </td>
-                  <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>
-                    {r.unidades > 0 ? `${r.unidades.toLocaleString('es-PE')} unid` : '-'}
-                  </td>
-                  <td>
-                    {r.usado ? (
-                      <span
-                        style={{
-                          background: '#EAF5ED',
-                          color: 'var(--color-success)',
-                          padding: '2px 8px',
-                          borderRadius: '4px',
-                          fontSize: '11px',
-                          fontWeight: 600
-                        }}
-                      >
-                        ✓ Recepcionado y usado
+              {porProducto.map((p) => {
+                const dif = p.recibidas - p.pedidas
+                return (
+                  <tr key={p.id}>
+                    <td>
+                      <span className="mp-main inv-name">{p.nombre}</span>
+                      <span className="mp-sub">
+                        {p.sku}
+                        {p.lineas > 1 ? `, ${p.lineas} líneas en la orden` : ''}
                       </span>
-                    ) : (
-                      <span
-                        style={{
-                          background: 'rgba(188, 121, 31, 0.12)',
-                          color: 'var(--color-warning)',
-                          padding: '2px 8px',
-                          borderRadius: '4px',
-                          fontSize: '11px',
-                          fontWeight: 600
-                        }}
-                      >
-                        ⛔ {r.motivo_no_uso || 'No utilizado'}
+                    </td>
+                    <td className="num-col">{num(p.pedidas)}</td>
+                    <td className="num-col">{num(p.recibidas)}</td>
+                    <td className="num-col">
+                      <span className={dif === 0 ? 'mv-qty is-success' : dif < 0 ? 'mv-qty is-warning' : 'mv-qty is-brand'}>
+                        {dif === 0 ? 'Completo' : dif > 0 ? `+${num(dif)}` : `−${num(Math.abs(dif))}`}
                       </span>
-                    )}
-                  </td>
-                  <td>
-                    <span
-                      style={{
-                        fontSize: '12px',
-                        fontWeight: r.usado ? 500 : 700,
-                        color: r.usado ? 'var(--color-text-primary)' : 'var(--color-brand-deep)'
-                      }}
-                    >
-                      {r.destino_cierre}
-                    </span>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td className="num-col">{num(p.usados)}</td>
+                    <td className="num-col">{num(p.liberar)}</td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </div>
-      </div>
+        {reservaSinUsar > 0 && (
+          <p className="rc-step-text">
+            Además, {num(reservaSinUsar)} {reservaSinUsar === 1 ? 'tag de reserva no se usó' : 'tags de reserva no se usaron'} y{' '}
+            {isAlreadyLiquidated ? 'se liberaron' : 'se liberarán'}.
+          </p>
+        )}
+      </section>
 
-      {/* 4. Resumen de Liberación y Observaciones */}
-      <div
-        className="panel"
-        style={{
-          padding: '16px 20px',
-          background: 'var(--color-brand-soft)',
-          border: '1px solid var(--color-border)',
-          borderRadius: '8px'
-        }}
-      >
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '16px' }}>
-          <div>
-            <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-              Códigos activos que quedan en almacén
-            </span>
-            <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--color-brand)' }}>
-              {codigosUtilizadosCount} códigos
-            </div>
-            <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-              Sellados con el contenedor {receptionState.numero_contenedor_seleccionado || 'activo'}
-            </span>
+      {/* Tag por tag */}
+      <section className="loc-panel" aria-labelledby="rc-liq-tags">
+        <header className="loc-panel-head">
+          <h2 id="rc-liq-tags" className="loc-panel-title">
+            Tag por tag
+          </h2>
+          <div className="mp-segmented" role="group" aria-label="Filtrar tags">
+            <button type="button" aria-pressed={tagFilter === 'LIBERAR'} onClick={() => { setTagFilter('LIBERAR'); setTagLimit(50) }}>
+              {isAlreadyLiquidated ? 'Liberados' : 'Por liberar'} <span>{codigosALiberar.length}</span>
+            </button>
+            <button type="button" aria-pressed={tagFilter === 'USADOS'} onClick={() => { setTagFilter('USADOS'); setTagLimit(50) }}>
+              Usados <span>{codigosUtilizadosCount}</span>
+            </button>
+            <button type="button" aria-pressed={tagFilter === 'ALL'} onClick={() => { setTagFilter('ALL'); setTagLimit(50) }}>
+              Todos <span>{codeAuditRows.length}</span>
+            </button>
           </div>
+        </header>
 
-          <div>
-            <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-              Códigos no utilizados a liberar
-            </span>
-            <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--color-brand-deep-text)' }}>
-              {codigosALiberar.length} códigos
+        {tagsVisibles.length === 0 ? (
+          <p className="pf-empty">No hay tags en este grupo.</p>
+        ) : (
+          <>
+            <div className="table-wrap">
+              <table className="mp-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Tag</th>
+                    <th scope="col">Producto</th>
+                    <th scope="col">Tipo</th>
+                    <th scope="col" className="num-col">
+                      Unidades
+                    </th>
+                    <th scope="col">Qué pasa</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tagsVisibles.slice(0, tagLimit).map((r) => (
+                    <tr key={r.uid_tag}>
+                      <td>
+                        <span className="sku-badge">{r.uid_tag}</span>
+                      </td>
+                      <td>
+                        <span className="mp-main">{r.producto_sku === 'RESERVA' ? 'Reserva para excedentes' : r.producto_nombre}</span>
+                        {r.producto_sku !== 'RESERVA' && <span className="mp-sub">{r.producto_sku}</span>}
+                      </td>
+                      <td>{r.tipo}</td>
+                      <td className="num-col">{r.unidades > 0 ? num(r.unidades) : 'Sin dato'}</td>
+                      <td>
+                        {r.usado ? (
+                          <span className="pf-level is-success">Queda activo</span>
+                        ) : (
+                          <>
+                            <span className="pf-level is-warning">{isAlreadyLiquidated ? 'Liberado' : 'Se libera'}</span>
+                            <span className="mp-sub">
+                              {r.producto_sku === 'RESERVA' ? 'No hubo excedentes' : 'La mercadería no llegó'}
+                            </span>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-            <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-              Quedarán disponibles de inmediato para nuevas órdenes
-            </span>
-          </div>
-        </div>
+            {tagsVisibles.length > tagLimit && (
+              <button type="button" className="link-button rc-more" onClick={() => setTagLimit((n) => n + 100)}>
+                Mostrar {num(Math.min(100, tagsVisibles.length - tagLimit))} más de {num(tagsVisibles.length - tagLimit)} restantes
+              </button>
+            )}
+          </>
+        )}
+      </section>
 
-        <div>
-          <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--color-text-primary)', marginBottom: '4px' }}>
-            Observaciones de liquidación{isAlreadyLiquidated ? ' registradas:' : ' (opcional):'}
-          </label>
+      </>
+      )}
+
+      {/* Cierre */}
+      {!sinRegistroLocal && (
+      <section className="mi-step rc-close" aria-labelledby="rc-close-title">
+        <h2 id="rc-close-title" className="mi-step-title">
+          {isAlreadyLiquidated ? 'Observaciones' : 'Cerrar la recepción'}
+        </h2>
+        <label className="rc-notes">
+          {isAlreadyLiquidated ? 'Registradas al liquidar' : 'Observaciones (opcional)'}
           <textarea
-            rows={2}
-            placeholder={
-              isAlreadyLiquidated
-                ? 'Sin observaciones registradas durante la liquidación.'
-                : 'Ej. Proveedor no embarcó 1 paleta de Film Stretch. Contenedor cerrado conforme en Operaciones.'
-            }
+            rows={3}
             value={observaciones}
             readOnly={isAlreadyLiquidated}
             onChange={(e) => setObservaciones(e.target.value)}
-            style={{
-              width: '100%',
-              padding: '8px 12px',
-              fontSize: '13px',
-              borderRadius: '6px',
-              border: '1px solid var(--color-border)',
-              background: isAlreadyLiquidated ? 'var(--color-canvas)' : 'var(--color-surface)',
-              color: 'var(--color-text-primary)',
-              cursor: isAlreadyLiquidated ? 'default' : 'text',
-              boxSizing: 'border-box'
-            }}
+            placeholder={isAlreadyLiquidated ? 'Sin observaciones.' : 'Ej. 2 cajas llegaron húmedas, se separaron para revisión.'}
           />
-        </div>
-      </div>
-
-      {/* 5. Botones de Acción */}
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>
-        {isAlreadyLiquidated ? (
-          <button
-            type="button"
-            className="button primary"
-            onClick={onBack}
-            style={{
-              padding: '10px 24px',
-              fontSize: '14px',
-              fontWeight: 600
-            }}
-          >
-            ← Volver al resumen de la orden
-          </button>
-        ) : (
+        </label>
+        {!isAlreadyLiquidated && (
           <>
-            <button
-              type="button"
-              className="button secondary"
-              onClick={onBack}
-              disabled={isSubmitting}
-            >
-              Cancelar
-            </button>
-            <button
-              type="button"
-              className="button primary"
-              onClick={handleConfirm}
-              disabled={isSubmitting}
-              style={{
-                padding: '10px 24px',
-                fontSize: '14px',
-                fontWeight: 600,
-                background: 'var(--color-brand-deep)',
-                borderColor: 'var(--color-brand-deep)'
-              }}
-            >
-              {isSubmitting
-                ? 'Liquidando y liberando códigos...'
-                : codigosALiberar.length > 0
-                ? `Confirmar liquidación y liberar ${codigosALiberar.length} códigos`
-                : 'Confirmar liquidación y cerrar orden'}
-            </button>
+            <ul className="mv-effects">
+              <li>La orden pasa a recibida y ya no se pueden registrar paletas.</li>
+              <li>
+                Se {codigosALiberar.length === 1 ? 'libera' : 'liberan'} {num(codigosALiberar.length)}{' '}
+                {codigosALiberar.length === 1 ? 'tag que no se usó' : 'tags que no se usaron'}.
+              </li>
+              <li>No se puede deshacer.</li>
+            </ul>
+            <div>
+              <button type="button" className="button" onClick={() => setConfirming(true)} disabled={isSubmitting}>
+                Liquidar orden
+              </button>
+            </div>
           </>
         )}
-      </div>
-    </div>
+      </section>
+      )}
+
+      {confirming && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="rc-liq-confirm">
+          <div className="modal-window confirm-dialog">
+            <h2 id="rc-liq-confirm" className="confirm-title">
+              ¿Liquidar la orden {order.numero_orden}?
+            </h2>
+            <p className="confirm-text">
+              {dict.titulo}: {num(totalRecepcionado)} de {num(totalProyectado)} unidades. Se liberan {num(codigosALiberar.length)} tags. No se
+              puede deshacer.
+            </p>
+            <div className="confirm-actions">
+              <button type="button" className="button secondary" onClick={() => setConfirming(false)} disabled={isSubmitting}>
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="button"
+                disabled={isSubmitting}
+                onClick={async () => {
+                  await handleConfirm()
+                  setConfirming(false)
+                }}
+              >
+                {isSubmitting ? 'Liquidando…' : 'Liquidar orden'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
   )
 }

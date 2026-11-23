@@ -1,132 +1,130 @@
 import { supabase } from '../lib/supabase'
-import { locationService } from './locationService'
 import { containerService } from './containerService'
 import { packingListService, type OrderPackingPlan } from './packingListService'
-import { projectionService } from './projectionService'
 import type { OrderReceptionState, ReceivedPalletLog } from '../types/receptions'
 
-const RECEPTION_STORAGE_PREFIX = 'shalom_order_reception_'
+/**
+ * Recepción de una orden, guardada en Supabase (migración 202611190002):
+ *   orden_importacion (contenedor, dictamen, quién liquidó)
+ *     ← sesion_recepcion (orden + producto + almacén)
+ *       ← recepcion_lectura (cada paleta: tag, cajas, unidades)
+ *         → etiqueta_rfid / inventario / movimiento (con id_sesion)
+ * Todo cambio pasa por funciones de la base que validan y hacen todo o nada.
+ */
+
+type LecturaRow = {
+  uid_tag: string
+  tipo_carga: 'COMPLETO' | 'PUCHO'
+  cantidad_paquetes: number
+  cantidad_unidades: number
+  leido_en: string
+  id_contenedor: number | null
+  sesion_recepcion: { id_orden: number; id_producto: number; producto: { sku: string } | null } | null
+}
+
+const fechaHora = (iso: string | null | undefined) =>
+  iso
+    ? new Date(iso).toLocaleString('es-PE', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : undefined
+
+/** Mensaje de la base sin el prefijo técnico de PostgREST. */
+const mensaje = (err: { message?: string } | null | undefined, porDefecto: string) =>
+  (err?.message ?? porDefecto).replace(/^.*?ERROR:\s*/i, '')
 
 export const orderReceptionService = {
-  // 1. Obtener estado de recepción de una orden (memoria local + snapshot de respaldo)
-  getOrderReceptionState(id_orden: number, snapshot?: any): OrderReceptionState {
-    try {
-      const raw = localStorage.getItem(`${RECEPTION_STORAGE_PREFIX}${id_orden}`)
-      if (raw) {
-        const parsed = JSON.parse(raw)
-        return {
-          id_contenedor_seleccionado: parsed.id_contenedor_seleccionado || null,
-          numero_contenedor_seleccionado: parsed.numero_contenedor_seleccionado || '',
-          placa_camion_seleccionado: parsed.placa_camion_seleccionado || '',
-          contenedor_confirmado: Boolean(parsed.contenedor_confirmado),
-          paletas_recibidas: Array.isArray(parsed.paletas_recibidas) ? parsed.paletas_recibidas : [],
-          codigos_liberados: Array.isArray(parsed.codigos_liberados) ? parsed.codigos_liberados : [],
-          estado_recepcion: parsed.estado_recepcion || 'PENDIENTE',
-          dictamen: parsed.dictamen,
-          observaciones_liquidacion: parsed.observaciones_liquidacion,
-          fecha_liquidacion: parsed.fecha_liquidacion
-        }
-      }
-    } catch (e) {
-      console.warn('Error al leer recepción de storage:', e)
+  /** Estado de la recepción de una orden, leído de la base. */
+  async getOrderReceptionState(id_orden: number): Promise<OrderReceptionState> {
+    const [ordRes, lectRes] = await Promise.all([
+      supabase
+        .from('orden_importacion')
+        .select(
+          'estado, numero_contenedor_recepcion, id_contenedor_recepcion, dictamen_recepcion, observaciones_recepcion, fecha_recepcion'
+        )
+        .eq('id_orden', id_orden)
+        .single(),
+      supabase
+        .from('recepcion_lectura')
+        .select(
+          'uid_tag, tipo_carga, cantidad_paquetes, cantidad_unidades, leido_en, id_contenedor, sesion_recepcion!inner ( id_orden, id_producto, producto ( sku ) )'
+        )
+        .eq('sesion_recepcion.id_orden', id_orden)
+        .eq('valido', true)
+        .order('leido_en', { ascending: true })
+    ])
+
+    if (ordRes.error) throw new Error(mensaje(ordRes.error, 'No se pudo leer la orden.'))
+    if (lectRes.error) throw new Error(mensaje(lectRes.error, 'No se pudieron leer las paletas recibidas.'))
+
+    const ord = ordRes.data as {
+      estado: string
+      numero_contenedor_recepcion: string | null
+      id_contenedor_recepcion: number | null
+      dictamen_recepcion: 'COMPLETA' | 'FALTANTES' | 'SOBRANTES' | null
+      observaciones_recepcion: string | null
+      fecha_recepcion: string | null
     }
 
-    if (snapshot?.reception_state) {
-      return snapshot.reception_state as OrderReceptionState
-    }
+    const paletas: ReceivedPalletLog[] = ((lectRes.data ?? []) as unknown as LecturaRow[]).map((l) => ({
+      uid_tag: l.uid_tag,
+      id_producto: Number(l.sesion_recepcion?.id_producto),
+      sku: l.sesion_recepcion?.producto?.sku ?? '',
+      tipo: l.tipo_carga,
+      cajas: Number(l.cantidad_paquetes) || 0,
+      unidades: Number(l.cantidad_unidades) || 0,
+      id_contenedor: l.id_contenedor,
+      numero_contenedor: ord.numero_contenedor_recepcion ?? undefined,
+      fecha_hora: fechaHora(l.leido_en) ?? '',
+      estado: 'EN_ALMACEN'
+    }))
 
     return {
-      contenedor_confirmado: false,
-      paletas_recibidas: [],
+      id_contenedor_seleccionado: ord.id_contenedor_recepcion,
+      numero_contenedor_seleccionado: ord.numero_contenedor_recepcion ?? '',
+      contenedor_confirmado: Boolean(ord.numero_contenedor_recepcion),
+      paletas_recibidas: paletas,
       codigos_liberados: [],
-      estado_recepcion: 'PENDIENTE'
+      estado_recepcion: ord.estado === 'RECIBIDA' ? 'LIQUIDADA' : paletas.length > 0 ? 'EN_CURSO' : 'PENDIENTE',
+      dictamen: ord.dictamen_recepcion ?? undefined,
+      observaciones_liquidacion: ord.observaciones_recepcion ?? undefined,
+      fecha_liquidacion: fechaHora(ord.fecha_recepcion)
     }
   },
 
-  // 2. Guardar estado de recepción
-  saveOrderReceptionState(id_orden: number, state: OrderReceptionState, numero_orden?: string): void {
-    try {
-      localStorage.setItem(`${RECEPTION_STORAGE_PREFIX}${id_orden}`, JSON.stringify(state))
-      if (numero_orden) {
-        localStorage.setItem(`${RECEPTION_STORAGE_PREFIX}${numero_orden}`, JSON.stringify(state))
-      }
-
-      // Sincronizar dentro del snapshot dedicado de la orden
-      const snap = projectionService.getSnapshotFromStorage(id_orden, numero_orden) || {}
-      snap.reception_state = state
-      projectionService.saveSnapshotToStorage(id_orden, numero_orden, snap)
-
-      // Guardar también en Supabase de forma asíncrona sin bloquear la UI
-      void (async () => {
-        try {
-          await supabase
-            .from('orden_importacion')
-            .update({ snapshot_proyeccion: snap })
-            .eq('id_orden', id_orden)
-        } catch {
-          // Continuar con fallback local
-        }
-      })()
-    } catch (e) {
-      console.warn('Error saving order reception state:', e)
-    }
+  /** Liga a la orden el contenedor que se descarga. */
+  async linkContainer(id_orden: number, numero_contenedor: string, id_contenedor?: number | null): Promise<void> {
+    const { error } = await supabase.rpc('vincular_contenedor_recepcion', {
+      p_id_orden: id_orden,
+      p_numero_contenedor: numero_contenedor,
+      p_id_contenedor: id_contenedor ?? null
+    })
+    if (error) throw new Error(mensaje(error, 'No se pudo vincular el contenedor.'))
   },
 
-  // 3. Registrar físicamente una paleta en la base de datos (inventario + Kardex + Zona Campo)
+  /** Registra una paleta recibida: paleta, stock, kardex y lectura en una sola operación. */
   async recordPalletReception(params: {
     id_orden: number
-    numero_orden: string
     id_almacen: number
     id_producto: number
-    sku: string
-    nombre: string
     uid_tag: string
     tipo: 'COMPLETO' | 'PUCHO'
     cajas: number
-    unidades: number
-    id_contenedor?: number | null
-    numero_contenedor?: string
-    currentState: OrderReceptionState
-  }): Promise<OrderReceptionState> {
-    const cleanTag = params.uid_tag.trim().toUpperCase()
-
-    // Enrolar paleta en etiqueta_rfid, inventario y Kardex usando locationService
-    await locationService.createPallet({
-      id_producto: params.id_producto,
-      id_almacen: params.id_almacen,
-      uid_tag: cleanTag,
-      tipo_paleta: params.tipo,
-      cantidad_paquetes: params.cajas,
-      unidades_totales: params.unidades,
-      id_celda: 99999, // Marca para Zona Campo
-      sku: params.sku,
-      nombre: params.nombre
+  }): Promise<{ uid_tag: string; cajas: number; unidades: number }> {
+    const { data, error } = await supabase.rpc('registrar_paleta_recepcion', {
+      p_id_orden: params.id_orden,
+      p_id_producto: params.id_producto,
+      p_id_almacen: params.id_almacen,
+      p_uid_tag: params.uid_tag.trim().toUpperCase(),
+      p_tipo_paleta: params.tipo,
+      // En paleta completa la base usa la regla de empaque; en pucho, las cajas indicadas
+      p_empaques: params.tipo === 'PUCHO' ? params.cajas : null,
+      p_unidades_sueltas: 0
     })
-
-    const newPalletLog: ReceivedPalletLog = {
-      uid_tag: cleanTag,
-      id_producto: params.id_producto,
-      sku: params.sku,
-      tipo: params.tipo,
-      cajas: params.cajas,
-      unidades: params.unidades,
-      id_contenedor: params.id_contenedor,
-      numero_contenedor: params.numero_contenedor,
-      fecha_hora: new Date().toLocaleString('es-PE'),
-      estado: 'EN_ALMACEN'
-    }
-
-    const updatedState: OrderReceptionState = {
-      ...params.currentState,
-      paletas_recibidas: [...params.currentState.paletas_recibidas, newPalletLog],
-      estado_recepcion: 'EN_CURSO'
-    }
-
-    this.saveOrderReceptionState(params.id_orden, updatedState, params.numero_orden)
-    return updatedState
+    if (error) throw new Error(mensaje(error, 'No se pudo registrar la paleta.'))
+    const r = data as { uid_tag: string; cajas: number; unidades: number }
+    return { uid_tag: r.uid_tag, cajas: Number(r.cajas) || 0, unidades: Number(r.unidades) || 0 }
   },
 
-  // 4. Liquidación final de la orden y liberación de códigos
+  /** Liquida la orden: la pasa a recibida, guarda el dictamen y libera los tags sin usar. */
   async liquidateOrderReception(params: {
     id_orden: number
     numero_orden: string
@@ -135,45 +133,27 @@ export const orderReceptionService = {
     codigosALiberar: string[]
     id_contenedor?: number | null
     packingPlan: OrderPackingPlan | null
-    currentState: OrderReceptionState
-  }): Promise<OrderReceptionState> {
-    // A. Si hay códigos a liberar, actualizar el packing plan para que no los bloquee más
+  }): Promise<void> {
+    const { error } = await supabase.rpc('liquidar_recepcion_orden', {
+      p_id_orden: params.id_orden,
+      p_dictamen: params.dictamen,
+      p_observaciones: params.observaciones
+    })
+    if (error) throw new Error(mensaje(error, 'No se pudo liquidar la orden.'))
+
+    // Los tags reservados que no se usaron quedan libres para otras órdenes
     if (params.packingPlan && params.codigosALiberar.length > 0) {
       const updatedPlan = packingListService.liberateCodesInPlan(params.packingPlan, params.codigosALiberar)
       await packingListService.savePackingPlanToOrder(params.numero_orden, updatedPlan)
     }
 
-    // B. Actualizar estado de recepción
-    const updatedState: OrderReceptionState = {
-      ...params.currentState,
-      estado_recepcion: 'LIQUIDADA',
-      dictamen: params.dictamen,
-      observaciones_liquidacion: params.observaciones,
-      fecha_liquidacion: new Date().toLocaleString('es-PE'),
-      codigos_liberados: params.codigosALiberar
-    }
-
-    this.saveOrderReceptionState(params.id_orden, updatedState, params.numero_orden)
-
-    // C. Pasar la orden de importación a estado RECIBIDA en Supabase
-    try {
-      await supabase
-        .from('orden_importacion')
-        .update({ estado: 'RECIBIDA' })
-        .eq('id_orden', params.id_orden)
-    } catch (e) {
-      console.warn('Error closing order in Supabase:', e)
-    }
-
-    // D. Actualizar el contenedor a DESCARGADO si está asociado
+    // Contenedores (MOD-07) aún vive en el navegador: se marca descargado allí también
     if (params.id_contenedor) {
       try {
         await containerService.updateContainer(params.id_contenedor, { estado: 'DESCARGADO' })
-      } catch (e) {
-        console.warn('Error updating container status to DESCARGADO:', e)
+      } catch {
+        // Si no existe en el registro local no hay nada que actualizar
       }
     }
-
-    return updatedState
   }
 }

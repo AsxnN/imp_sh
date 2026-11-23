@@ -7,10 +7,11 @@ import { CategoriesSubView } from './products/subviews/CategoriesSubView'
 import { DataImportSubView } from './products/subviews/DataImportSubView'
 import { ProductsSubView } from './products/subviews/ProductsSubView'
 import { SuppliersSubView } from './products/subviews/SuppliersSubView'
+import { AgenciesSubView } from './products/subviews/AgenciesSubView'
 import type { Category, Product, ViewTab } from './products/types'
 
-export function ProductsPage({ onBack }: { onBack: () => void }) {
-  const [activeTab, setActiveTab] = useState<ViewTab>('productos')
+export function ProductsPage({ initialTab }: { onBack?: () => void; initialTab?: ViewTab }) {
+  const [activeTab, setActiveTab] = useState<ViewTab>(initialTab ?? 'productos')
   const [categories, setCategories] = useState<Category[]>([])
   const [products, setProducts] = useState<Product[]>([])
   const [loadingCategories, setLoadingCategories] = useState(true)
@@ -96,90 +97,56 @@ export function ProductsPage({ onBack }: { onBack: () => void }) {
     void loadProducts()
   }
 
+  const tabs: { id: ViewTab; label: string; count?: number }[] = [
+    { id: 'productos', label: 'Productos', count: products.length },
+    { id: 'categorias', label: 'Categorías', count: categories.length },
+    { id: 'proveedores', label: 'Proveedores' },
+    { id: 'agencias', label: 'Agencias' },
+    { id: 'importacion', label: 'Importar CSV' }
+  ]
+
   return (
     <section className="products-page">
-      {/* Encabezado del Módulo 1 */}
-      <div className="page-heading">
+      {/* Encabezado del módulo */}
+      <header className="page-head">
         <div>
-          <button className="link-back" type="button" onClick={onBack}>
-            <span aria-hidden="true">‹</span> Volver al panel principal
-          </button>
-          <div className="view-title-row">
-            <h2>Maestros y empaque</h2>
-            <span className="module-code-badge">MOD-01</span>
-          </div>
-          <p className="page-lead">
-            Gestión unificada de productos, modos de manejo (paletizado y serializado), especificaciones técnicas, categorías y proveedores.
-          </p>
+          <h1 className="page-title">Maestros y empaque</h1>
+          <p className="page-lead">Catálogo de productos y las reglas con que se empacan, se paletizan y se guardan.</p>
         </div>
         <button className="button secondary" type="button" onClick={refreshAll}>
-          Actualizar datos
+          Actualizar
         </button>
-      </div>
+      </header>
 
-      {/* Pestañas de Navegación Unificadas */}
-      <nav className="module-tabs" aria-label="Secciones del Módulo 1">
-        <button
-          className={activeTab === 'productos' ? 'active' : ''}
-          type="button"
-          onClick={() => setActiveTab('productos')}
-        >
-          Productos y empaque
-        </button>
-        <button
-          className={activeTab === 'categorias' ? 'active' : ''}
-          type="button"
-          onClick={() => setActiveTab('categorias')}
-        >
-          Categorías
-        </button>
-        <button
-          className={activeTab === 'proveedores' ? 'active' : ''}
-          type="button"
-          onClick={() => setActiveTab('proveedores')}
-        >
-          Proveedores
-        </button>
-        <button
-          className={activeTab === 'importacion' ? 'active' : ''}
-          type="button"
-          onClick={() => setActiveTab('importacion')}
-        >
-          Importación CSV
-        </button>
+      <nav className="module-tabs" aria-label="Secciones de maestros y empaque">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            className={activeTab === t.id ? 'active' : ''}
+            type="button"
+            aria-current={activeTab === t.id ? 'page' : undefined}
+            onClick={() => setActiveTab(t.id)}
+          >
+            {t.label}
+            {t.count !== undefined && <span className="tab-count">{t.count}</span>}
+          </button>
+        ))}
       </nav>
 
-      {/* Alerta de Notificación / Error */}
       {error && (
-        <p className="error notice" role="alert" style={{ margin: '14px 0' }}>
-          {error}
-        </p>
+        <div className="notice-bar is-danger" role="alert">
+          <span>{error}</span>
+          <button type="button" className="notice-bar-close" onClick={() => setError(null)}>
+            Cerrar
+          </button>
+        </div>
       )}
 
-      {/* Banner de Feedback / Confirmación */}
       {feedbackNotice && (
-        <div
-          role="status"
-          style={{
-            margin: '14px 0',
-            padding: '12px 16px',
-            borderRadius: '6px',
-            fontSize: '0.9rem',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            background: feedbackNotice.type === 'success' ? '#eefbf3' : '#fffbeb',
-            color: feedbackNotice.type === 'success' ? 'var(--color-success)' : 'var(--color-warning)',
-            border: `1px solid ${feedbackNotice.type === 'success' ? '#c7f0d6' : '#fde68a'}`
-          }}
-        >
+        <div className={`notice-bar ${feedbackNotice.type === 'success' ? 'is-success' : 'is-warning'}`} role="status">
           <span>{feedbackNotice.text}</span>
-          <button
-            type="button"
-            style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '1rem', color: 'inherit' }}
-            onClick={() => setFeedbackNotice(null)}
-          >
-            ✕
+          <button type="button" className="notice-bar-close" onClick={() => setFeedbackNotice(null)}>
+            Cerrar
           </button>
         </div>
       )}
@@ -201,6 +168,7 @@ export function ProductsPage({ onBack }: { onBack: () => void }) {
       {activeTab === 'categorias' && (
         <CategoriesSubView
           categories={categories}
+          products={products}
           loading={loadingCategories}
           onRefresh={() => void loadCategories()}
           onError={setError}
@@ -212,7 +180,12 @@ export function ProductsPage({ onBack }: { onBack: () => void }) {
         <SuppliersSubView onError={setError} />
       )}
 
-      {/* 4. Subvista Importación CSV */}
+      {/* 4. Subvista Agencias (destinos de los despachos de construcción) */}
+      {activeTab === 'agencias' && (
+        <AgenciesSubView onError={setError} onNotice={(text) => setFeedbackNotice({ type: 'success', text })} />
+      )}
+
+      {/* 5. Subvista Importación CSV */}
       {activeTab === 'importacion' && (
         <DataImportSubView
           onRefreshAll={refreshAll}
@@ -222,6 +195,7 @@ export function ProductsPage({ onBack }: { onBack: () => void }) {
 
       {/* Modal / Ficha Técnica Consolidada */}
       <ProductDetailModal
+        key={viewingProduct?.id_producto ?? 'none'}
         product={viewingProduct}
         onClose={() => setViewingProduct(null)}
         onPackagingUpdated={async () => {
@@ -236,48 +210,19 @@ export function ProductsPage({ onBack }: { onBack: () => void }) {
 
       {/* Modal de Confirmación de Eliminación de Producto */}
       {deletingProduct && (
-        <div className="modal-overlay" role="dialog" aria-modal="true">
-          <div className="modal-window" style={{ maxWidth: '520px' }}>
-            <div className="modal-header">
-              <h3 style={{ margin: 0, fontSize: '1.2rem', color: 'var(--color-text-primary)' }}>
-                Confirmar eliminación de producto
-              </h3>
-              <button
-                type="button"
-                className="modal-close-btn"
-                onClick={() => !isDeleting && setDeletingProduct(null)}
-              >
-                ✕
-              </button>
-            </div>
-
-            <div style={{ margin: '16px 0', fontSize: '14px', lineHeight: 1.5, color: 'var(--color-text-primary)' }}>
-              <p style={{ margin: '0 0 12px' }}>
-                ¿Estás seguro de que deseas eliminar el producto <strong style={{ color: 'var(--color-brand)' }}>{deletingProduct.sku}</strong> — <strong>{deletingProduct.nombre ?? deletingProduct.descripcion}</strong>?
-              </p>
-
-              <div
-                style={{
-                  padding: '12px 14px',
-                  borderRadius: '6px',
-                  background: 'var(--color-canvas)',
-                  border: '1px solid var(--color-border)',
-                  fontSize: '13px',
-                  color: 'var(--color-text-secondary)',
-                  lineHeight: 1.45
-                }}
-              >
-                <strong style={{ color: 'var(--color-text-primary)', display: 'block', marginBottom: '6px' }}>
-                  Comportamiento operativo:
-                </strong>
-                <ul style={{ margin: 0, paddingLeft: '18px' }}>
-                  <li>Si es un producto de prueba o nuevo sin transacciones, se eliminará permanentemente junto con su regla de empaque o perfil técnico.</li>
-                  <li>Si ya cuenta con movimientos en kardex, órdenes de compra o etiquetas RFID, se desactivará automáticamente para preservar la trazabilidad contable.</li>
-                </ul>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '20px' }}>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="delete-product-title">
+          <div className="modal-window confirm-dialog">
+            <h2 id="delete-product-title" className="confirm-title">
+              ¿Eliminar {deletingProduct.nombre ?? deletingProduct.descripcion}?
+            </h2>
+            <p className="confirm-text">
+              <span className="sku-badge">{deletingProduct.sku}</span>
+            </p>
+            <ul className="confirm-list">
+              <li>Si nunca tuvo movimientos, se borra junto con su regla de empaque. No se puede deshacer.</li>
+              <li>Si ya tiene kardex, órdenes o tags RFID, se desactiva para conservar el historial.</li>
+            </ul>
+            <div className="confirm-actions">
               <button
                 type="button"
                 className="button secondary"
@@ -286,13 +231,7 @@ export function ProductsPage({ onBack }: { onBack: () => void }) {
               >
                 Cancelar
               </button>
-              <button
-                type="button"
-                className="button primary"
-                style={{ backgroundColor: 'var(--color-danger)', borderColor: 'var(--color-danger)' }}
-                onClick={handleConfirmDelete}
-                disabled={isDeleting}
-              >
+              <button type="button" className="button danger" onClick={handleConfirmDelete} disabled={isDeleting}>
                 {isDeleting ? 'Eliminando…' : 'Eliminar producto'}
               </button>
             </div>

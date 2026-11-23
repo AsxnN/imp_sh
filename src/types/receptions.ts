@@ -79,6 +79,10 @@ export interface ImportOrder {
   tipo_contenedor: '20FT' | '40FT' | 'LCL' | null
   volumen_ocupado_m3: number | null
   snapshot_proyeccion?: any
+  /** Respaldo de la orden de compra registrada en el ERP (se adjunta al aprobar) */
+  numero_oc_erp?: string | null
+  oc_erp_path?: string | null
+  aprobado_por_nombre?: string | null
   proveedor?: {
     id_proveedor: number
     razon_social: string

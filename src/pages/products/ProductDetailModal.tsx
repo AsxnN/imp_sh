@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { supabase } from '../../lib/supabase'
 import { EmpaqueJerarquia } from './components/EmpaqueJerarquia'
 import { MODO_INFO, TIPOS_EMPAQUE, capitalizar, formatoNumero, leerRegla, nombreEmpaque, normalizarModo } from './empaque'
@@ -20,40 +20,63 @@ type ProductDetailModalProps = {
   onDeleteProduct?: (prod: Product) => void
 }
 
-export function ProductDetailModal({
-  product,
-  onClose,
-  onPackagingUpdated,
-  onDeleteProduct
-}: ProductDetailModalProps) {
-  const [signedImageUrl, setSignedImageUrl] = useState<string | null>(null)
-  const [loadingImage, setLoadingImage] = useState(false)
+type StockInfo = {
+  unidades: number
+  minimo: number
+  paletas: number
+  semaforo: 'ROJO' | 'AMARILLO' | 'VERDE' | null
+}
 
-  // Estado para asignar o editar empaque (solo modo paletizado)
-  const [editingPacking, setEditingPacking] = useState(false)
-  const [savingPacking, setSavingPacking] = useState(false)
-  const [packingError, setPackingError] = useState<string | null>(null)
+/** Peso de la paleta de madera y alto de su base, usados en las estimaciones. */
+const PESO_PALETA_KG = 25
+const ALTO_BASE_PALETA_CM = 15
 
-  // Extraer perfiles
+const SEMAFORO: Record<'ROJO' | 'AMARILLO' | 'VERDE', { label: string; tone: string }> = {
+  ROJO: { label: 'Crítico', tone: 'is-danger' },
+  AMARILLO: { label: 'Bajo', tone: 'is-warning' },
+  VERDE: { label: 'Normal', tone: 'is-success' }
+}
+
+const UBICACION: Record<string, string> = {
+  CAMPO: 'Solo zona de campo',
+  RACK: 'Solo en rack',
+  AMBAS: 'Rack o zona de campo'
+}
+
+const ESTADO_UNIDAD: Record<string, { label: string; tone: string }> = {
+  DISPONIBLE: { label: 'Disponible', tone: 'is-success' },
+  EN_MANTENIMIENTO: { label: 'En mantenimiento', tone: 'is-warning' },
+  DESPACHADA: { label: 'Despachada', tone: '' },
+  BAJA: { label: 'De baja', tone: 'is-danger' }
+}
+
+const num = (n: number, d = 0) => n.toLocaleString('es-PE', { maximumFractionDigits: d, minimumFractionDigits: d })
+
+export function ProductDetailModal({ product, onClose, onPackagingUpdated, onDeleteProduct }: ProductDetailModalProps) {
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const onCloseRef = useRef(onClose)
+  useEffect(() => {
+    onCloseRef.current = onClose
+  })
+
   const rule: Rule | null = useMemo(() => getProductRule(product), [product])
-  const serialProfile: PerfilSerializado | null = useMemo(
-    () => getProductSerialProfile(product),
-    [product]
-  )
+  const serialProfile: PerfilSerializado | null = useMemo(() => getProductSerialProfile(product), [product])
 
   const modoManejo = normalizarModo(product?.categoria?.modo_manejo)
   const isSerializado = modoManejo === 'SERIALIZADO'
   const usaPaleta = modoManejo === 'PALETIZADO'
+  const productId = product?.id_producto ?? null
+  const imagePath = rule?.imagen_armado_path ?? null
 
-  // Unidades serializadas físicas (identificadas solo por número de serie)
-  const [unidadesSeriales, setUnidadesSeriales] = useState<UnidadSerializada[]>([])
-  const [loadingUnidades, setLoadingUnidades] = useState(false)
-  const [showAddUnidad, setShowAddUnidad] = useState(false)
-  const [nuevaSerie, setNuevaSerie] = useState('')
-  const [guardandoUnidad, setGuardandoUnidad] = useState(false)
-  const [errorUnidad, setErrorUnidad] = useState<string | null>(null)
+  // Datos cargados aparte (se guardan con la clave que los originó)
+  const [stock, setStock] = useState<{ id: Product['id_producto']; info: StockInfo | null } | null>(null)
+  const [units, setUnits] = useState<{ id: Product['id_producto']; list: UnidadSerializada[] } | null>(null)
+  const [image, setImage] = useState<{ path: string; url: string | null } | null>(null)
 
-  // Formulario de empaque (paletizado o por caja)
+  // Empaque
+  const [editingPacking, setEditingPacking] = useState(false)
+  const [savingPacking, setSavingPacking] = useState(false)
+  const [packingError, setPackingError] = useState<string | null>(null)
   const [formTipo, setFormTipo] = useState('CAJA')
   const [formUnits, setFormUnits] = useState('1')
   const [formBoxesLayer, setFormBoxesLayer] = useState('1')
@@ -64,118 +87,151 @@ export function ProductDetailModal({
   const [formAlto, setFormAlto] = useState('')
   const [formPeso, setFormPeso] = useState('')
 
-  // Sincronizar formulario con los datos existentes al abrir
-  useEffect(() => {
-    if (rule) {
-      setFormTipo(rule.tipo_empaque || 'CAJA')
-      setFormUnits(String(rule.unidades_por_caja ?? 1))
-      setFormBoxesLayer(String(rule.cajas_por_camada ?? 1))
-      setFormLayers(String(rule.numero_camadas ?? 1))
-      setFormNotes(rule.notas_armado ?? '')
-      setFormLargo(rule.largo_caja_cm ? String(rule.largo_caja_cm) : '')
-      setFormAncho(rule.ancho_caja_cm ? String(rule.ancho_caja_cm) : '')
-      setFormAlto(rule.alto_caja_cm ? String(rule.alto_caja_cm) : '')
-      setFormPeso(rule.peso_caja_kg ? String(rule.peso_caja_kg) : '')
-    } else {
-      setFormTipo('CAJA')
-      setFormUnits('1')
-      setFormBoxesLayer('1')
-      setFormLayers('1')
-      setFormNotes('')
-      setFormLargo('')
-      setFormAncho('')
-      setFormAlto('')
-      setFormPeso('')
-    }
-    setEditingPacking(false)
-    setPackingError(null)
-  }, [rule, product])
+  // Unidades serializadas
+  const [showAddUnidad, setShowAddUnidad] = useState(false)
+  const [nuevaSerie, setNuevaSerie] = useState('')
+  const [guardandoUnidad, setGuardandoUnidad] = useState(false)
+  const [errorUnidad, setErrorUnidad] = useState<string | null>(null)
 
-  // Cargar unidades serializadas si es modo serializado
+  // Cerrar con Escape y enfocar el botón de cierre al abrir
   useEffect(() => {
-    if (isSerializado && product?.id_producto) {
-      setLoadingUnidades(true)
-      unidadSerializadaRepository
-        .obtenerPorProducto(product.id_producto)
-        .then((units) => setUnidadesSeriales(units))
-        .catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : 'Error al cargar unidades'
-          setErrorUnidad(msg)
-        })
-        .finally(() => setLoadingUnidades(false))
+    if (!productId) return
+    closeRef.current?.focus()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseRef.current()
     }
-  }, [isSerializado, product?.id_producto])
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [productId])
 
-  // Obtener URL firmada si hay imagen de armado
+  // Stock real en almacén
   useEffect(() => {
+    if (productId == null) return
     let active = true
-    const imagePath = rule?.imagen_armado_path
-
-    if (!imagePath) {
-      setSignedImageUrl(null)
-      return
-    }
-
-    async function fetchImageUrl(filePath: string) {
-      setLoadingImage(true)
-      try {
-        const { data, error } = await supabase.storage
-          .from('esquemas-empaque')
-          .createSignedUrl(filePath, 3600)
-
-        if (active) {
-          if (!error && data?.signedUrl) {
-            setSignedImageUrl(data.signedUrl)
-          } else {
-            setSignedImageUrl(null)
-          }
-        }
-      } catch {
-        if (active) setSignedImageUrl(null)
-      } finally {
-        if (active) setLoadingImage(false)
+    void Promise.all([
+      supabase.from('inventario').select('stock_real, stock_minimo, estado_semaforo').eq('id_producto', productId),
+      supabase
+        .from('etiqueta_rfid')
+        .select('id_etiqueta', { count: 'exact', head: true })
+        .eq('id_producto', productId)
+        .eq('estado', 'ACTIVA')
+    ]).then(([inv, pal]) => {
+      if (!active) return
+      if (inv.error) {
+        setStock({ id: productId, info: null })
+        return
       }
-    }
-
-    void fetchImageUrl(imagePath)
+      const rows = (inv.data ?? []) as { stock_real: number | null; stock_minimo: number | null; estado_semaforo: string | null }[]
+      const orden = ['ROJO', 'AMARILLO', 'VERDE'] as const
+      const peor = orden.find((s) => rows.some((r) => r.estado_semaforo === s)) ?? null
+      setStock({
+        id: productId,
+        info: {
+          unidades: rows.reduce((a, r) => a + Number(r.stock_real ?? 0), 0),
+          minimo: rows.reduce((a, r) => a + Number(r.stock_minimo ?? 0), 0),
+          paletas: pal.count ?? 0,
+          semaforo: peor
+        }
+      })
+    })
     return () => {
       active = false
     }
-  }, [rule?.imagen_armado_path])
+  }, [productId])
+
+  // Unidades físicas de equipos serializados
+  useEffect(() => {
+    if (!isSerializado || productId == null) return
+    let active = true
+    unidadSerializadaRepository
+      .obtenerPorProducto(productId)
+      .then((list) => {
+        if (active) setUnits({ id: productId, list })
+      })
+      .catch((err: unknown) => {
+        if (!active) return
+        setErrorUnidad(err instanceof Error ? err.message : 'No se pudieron cargar las unidades.')
+        setUnits({ id: productId, list: [] })
+      })
+    return () => {
+      active = false
+    }
+  }, [isSerializado, productId])
+
+  // URL firmada del diagrama de armado
+  useEffect(() => {
+    if (!imagePath) return
+    let active = true
+    supabase.storage
+      .from('esquemas-empaque')
+      .createSignedUrl(imagePath, 3600)
+      .then(({ data, error }) => {
+        if (active) setImage({ path: imagePath, url: !error && data?.signedUrl ? data.signedUrl : null })
+      })
+      .catch(() => {
+        if (active) setImage({ path: imagePath, url: null })
+      })
+    return () => {
+      active = false
+    }
+  }, [imagePath])
 
   if (!product) return null
 
+  const stockInfo = stock?.id === product.id_producto ? stock.info : undefined
+  const loadingStock = stock?.id !== product.id_producto
+  const unidadesSeriales = units?.id === product.id_producto ? units.list : []
+  const loadingUnidades = isSerializado && units?.id !== product.id_producto
+  const loadingImage = !!imagePath && image?.path !== imagePath
+  const signedImageUrl = image?.path === imagePath ? image.url : null
+
   const regla = leerRegla(rule)
-  const cajasPaleta = regla.empaquesPorPaleta
   const empSingular = nombreEmpaque(regla.tipoEmpaque, 1)
   const empPlural = nombreEmpaque(regla.tipoEmpaque, 2)
   const formSingular = nombreEmpaque(formTipo, 1)
   const formPlural = nombreEmpaque(formTipo, 2)
+  const filas = rule?.numero_camadas ?? rule?.camitas_por_paleta ?? 0
+
   const volumenCajaM3 =
     rule?.largo_caja_cm && rule?.ancho_caja_cm && rule?.alto_caja_cm
-      ? (rule.largo_caja_cm * rule.ancho_caja_cm * rule.alto_caja_cm) / 1000000
+      ? (rule.largo_caja_cm * rule.ancho_caja_cm * rule.alto_caja_cm) / 1_000_000
       : null
-  const volumenPaletaM3 = volumenCajaM3 ? volumenCajaM3 * cajasPaleta : null
-  const pesoPaletaKg = rule?.peso_caja_kg ? rule.peso_caja_kg * cajasPaleta + 25 : null
-  const altoPaletaCm =
-    rule?.alto_caja_cm && (rule?.numero_camadas ?? rule?.camitas_por_paleta)
-      ? rule.alto_caja_cm * (rule.numero_camadas ?? rule.camitas_por_paleta ?? 0) + 15
-      : null
+  const volumenPaletaM3 = volumenCajaM3 ? volumenCajaM3 * regla.empaquesPorPaleta : null
+  const pesoPaletaKg = rule?.peso_caja_kg ? rule.peso_caja_kg * regla.empaquesPorPaleta + PESO_PALETA_KG : null
+  const altoPaletaCm = rule?.alto_caja_cm && filas ? rule.alto_caja_cm * filas + ALTO_BASE_PALETA_CM : null
+  const tieneMedidas = !!(rule?.largo_caja_cm || rule?.ancho_caja_cm || rule?.alto_caja_cm || rule?.peso_caja_kg)
 
   const serialVolumenM3 =
     serialProfile?.largo_cm && serialProfile?.ancho_cm && serialProfile?.alto_cm
-      ? (serialProfile.largo_cm * serialProfile.ancho_cm * serialProfile.alto_cm) / 1000000
+      ? (serialProfile.largo_cm * serialProfile.ancho_cm * serialProfile.alto_cm) / 1_000_000
       : null
+  const pesoEquipo = serialProfile?.peso_unitario_kg ?? product.peso_unitario_kg ?? null
+
+  const um = (product.unidad_medida ?? '').trim().toLowerCase()
+  const unidadMedida = !um || ['unidad', 'und', 'u', 'un'].includes(um) ? 'unidades' : um
+  const abc = product.clasificacion_abc ? String(product.clasificacion_abc).toUpperCase() : null
+  const titleId = `pf-title-${product.id_producto}`
+
+  function openEditor() {
+    setFormTipo(rule?.tipo_empaque || 'CAJA')
+    setFormUnits(String(rule?.unidades_por_caja ?? 1))
+    setFormBoxesLayer(String(rule?.cajas_por_camada ?? 1))
+    setFormLayers(String(rule?.numero_camadas ?? 1))
+    setFormNotes(rule?.notas_armado ?? '')
+    setFormLargo(rule?.largo_caja_cm ? String(rule.largo_caja_cm) : '')
+    setFormAncho(rule?.ancho_caja_cm ? String(rule.ancho_caja_cm) : '')
+    setFormAlto(rule?.alto_caja_cm ? String(rule.alto_caja_cm) : '')
+    setFormPeso(rule?.peso_caja_kg ? String(rule.peso_caja_kg) : '')
+    setPackingError(null)
+    setEditingPacking(true)
+  }
 
   async function handleSavePackaging(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     if (!product) return
-
     setSavingPacking(true)
     setPackingError(null)
-
     try {
-      // Misma lógica de guardado que el formulario de productos (estrategia del modo)
       await getEstrategiaManejo(modoManejo).guardarPerfil(product.id_producto, {
         tipo_empaque: formTipo,
         unidades_por_caja: formUnits,
@@ -191,7 +247,7 @@ export function ProductDetailModal({
       setEditingPacking(false)
       onPackagingUpdated?.()
     } catch (err: unknown) {
-      setPackingError(err instanceof Error ? err.message : 'Error al guardar el empaque.')
+      setPackingError(err instanceof Error ? err.message : 'No se pudo guardar el empaque.')
     } finally {
       setSavingPacking(false)
     }
@@ -200,10 +256,8 @@ export function ProductDetailModal({
   async function handleAddSerialUnit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     if (!product || !nuevaSerie.trim()) return
-
     setGuardandoUnidad(true)
     setErrorUnidad(null)
-
     try {
       // La maquinaria se identifica solo por número de serie (sin tag RFID)
       await unidadSerializadaRepository.guardar({
@@ -212,519 +266,469 @@ export function ProductDetailModal({
         id_etiqueta: null,
         estado: 'DISPONIBLE'
       })
-
       setNuevaSerie('')
       setShowAddUnidad(false)
-
-      const updatedList = await unidadSerializadaRepository.obtenerPorProducto(product.id_producto)
-      setUnidadesSeriales(updatedList)
+      const list = await unidadSerializadaRepository.obtenerPorProducto(product.id_producto)
+      setUnits({ id: product.id_producto, list })
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Error al registrar unidad serializada.'
-      setErrorUnidad(msg)
+      setErrorUnidad(err instanceof Error ? err.message : 'No se pudo registrar la unidad.')
     } finally {
       setGuardandoUnidad(false)
     }
   }
 
+  const semaforo = stockInfo?.semaforo ? SEMAFORO[stockInfo.semaforo] : null
+
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-window" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <div>
-            <span className="sku-badge" style={{ fontSize: '0.95rem' }}>
-              {product.sku}
-            </span>
-            <h3>{product.nombre ?? product.descripcion}</h3>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '4px' }}>
-              <span className="muted" style={{ fontSize: '0.85rem' }}>
-                Categoría: <strong>{product.categoria?.nombre ?? 'Sin categoría'}</strong>
-              </span>
-              <span className="modo-pill" title={MODO_INFO[modoManejo].resumen}>
-                {MODO_INFO[modoManejo].label}
-              </span>
-            </div>
+      <div
+        className="modal-window pf-window"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Encabezado */}
+        <header className="pf-head">
+          <div className="pf-head-main">
+            <h2 id={titleId} className="pf-title">
+              {product.nombre ?? product.descripcion}
+            </h2>
+            <ul className="pf-meta">
+              <li>
+                <span className="sku-badge">{product.sku}</span>
+              </li>
+              <li>{product.categoria?.nombre ?? 'Sin categoría'}</li>
+              <li title={MODO_INFO[modoManejo].resumen}>{MODO_INFO[modoManejo].label}</li>
+              {abc && (
+                <li>
+                  <span className={`mp-abc${abc === 'A' ? ' mp-abc-a' : abc === 'B' ? ' mp-abc-b' : ''}`}>{abc}</span>{' '}
+                  Clase {abc}
+                </li>
+              )}
+              {product.activo === false && (
+                <li>
+                  <span className="mc-tag">Inactivo</span>
+                </li>
+              )}
+            </ul>
           </div>
-          <button
-            className="modal-close-btn"
-            type="button"
-            title="Cerrar ficha"
-            onClick={onClose}
-          >
-            ✕
+          <button ref={closeRef} className="button secondary button-sm" type="button" onClick={onClose}>
+            Cerrar
           </button>
-        </div>
+        </header>
+
+        {/* Situación en almacén */}
+        <dl className="pf-stock" aria-label="Situación en almacén">
+          <div>
+            <dt>En almacén</dt>
+            <dd>{loadingStock ? '…' : stockInfo ? `${num(stockInfo.unidades)} ${unidadMedida}` : 'Sin dato'}</dd>
+          </div>
+          {!isSerializado && (
+            <div>
+              <dt>Paletas activas</dt>
+              <dd>{loadingStock ? '…' : stockInfo ? num(stockInfo.paletas) : 'Sin dato'}</dd>
+            </div>
+          )}
+          {isSerializado && (
+            <div>
+              <dt>Unidades registradas</dt>
+              <dd>{loadingUnidades ? '…' : num(unidadesSeriales.length)}</dd>
+            </div>
+          )}
+          <div>
+            <dt>Stock mínimo</dt>
+            <dd>{loadingStock ? '…' : stockInfo && stockInfo.minimo > 0 ? num(stockInfo.minimo) : 'Sin definir'}</dd>
+          </div>
+          <div>
+            <dt>Nivel</dt>
+            <dd>
+              {loadingStock ? (
+                '…'
+              ) : semaforo ? (
+                <span className={`pf-level ${semaforo.tone}`}>{semaforo.label}</span>
+              ) : (
+                'Sin registro'
+              )}
+            </dd>
+          </div>
+        </dl>
 
         {packingError && (
-          <p className="error notice" role="alert" style={{ marginBottom: '16px' }}>
+          <p className="mi-alert is-danger" role="alert">
             {packingError}
           </p>
         )}
 
-        {/* =================================================================== */}
-        {/* VISTA MODO SERIALIZADO */}
-        {/* =================================================================== */}
         {isSerializado ? (
-          <div>
-            {/* Especificaciones Técnicas del Equipo */}
-            <div className="detail-section">
-              <h4>Ficha técnica de maquinaria y equipo</h4>
-              <div className="detail-stats-grid">
-                <div className="stat-box highlight">
-                  <span>Modo de manejo</span>
-                  <strong>Serializado (por número de serie)</strong>
+          /* ============================ EQUIPO SERIALIZADO ============================ */
+          <>
+            <section className="pf-section" aria-labelledby="pf-equipo">
+              <h3 id="pf-equipo" className="pf-section-title">
+                Ficha del equipo
+              </h3>
+              <dl className="pf-facts">
+                <div>
+                  <dt>Peso</dt>
+                  <dd>{pesoEquipo ? `${num(Number(pesoEquipo), 1)} kg` : 'Sin dato'}</dd>
                 </div>
-                <div className="stat-box">
-                  <span>Peso unitario</span>
-                  <strong>{serialProfile?.peso_unitario_kg ? `${serialProfile.peso_unitario_kg} kg` : product.peso_unitario_kg ? `${product.peso_unitario_kg} kg` : '—'}</strong>
-                </div>
-                <div className="stat-box">
-                  <span>Dimensiones (L × An × Al)</span>
-                  <strong>
+                <div>
+                  <dt>Medidas (largo × ancho × alto)</dt>
+                  <dd>
                     {serialProfile?.largo_cm && serialProfile?.ancho_cm && serialProfile?.alto_cm
                       ? `${serialProfile.largo_cm} × ${serialProfile.ancho_cm} × ${serialProfile.alto_cm} cm`
-                      : '—'}
-                  </strong>
+                      : 'Sin dato'}
+                  </dd>
                 </div>
-                {serialVolumenM3 !== null && (
-                  <div className="stat-box highlight">
-                    <span>Volumen unitario</span>
-                    <strong>{serialVolumenM3.toFixed(3)} m³</strong>
-                  </div>
+                <div>
+                  <dt>Volumen</dt>
+                  <dd>{serialVolumenM3 !== null ? `${num(serialVolumenM3, 3)} m³` : 'Sin dato'}</dd>
+                </div>
+                <div>
+                  <dt>Dónde se guarda</dt>
+                  <dd>{UBICACION[serialProfile?.ubicacion_permitida ?? 'AMBAS']}</dd>
+                </div>
+                <div>
+                  <dt>Equipo de izaje</dt>
+                  <dd className={serialProfile?.requiere_equipo_izaje ? 'pf-warn' : undefined}>
+                    {serialProfile?.requiere_equipo_izaje ? 'Requiere grúa o montacargas' : 'No requiere'}
+                  </dd>
+                </div>
+              </dl>
+              {serialProfile?.notas && <p className="pf-note">{serialProfile.notas}</p>}
+            </section>
+
+            <section className="pf-section" aria-labelledby="pf-unidades">
+              <div className="pf-section-head">
+                <h3 id="pf-unidades" className="pf-section-title">
+                  Unidades por número de serie
+                  <span className="tab-count">{unidadesSeriales.length}</span>
+                </h3>
+                {!showAddUnidad && (
+                  <button className="button button-sm" type="button" onClick={() => setShowAddUnidad(true)}>
+                    Registrar unidad
+                  </button>
                 )}
-                <div className="stat-box">
-                  <span>Ubicación permitida</span>
-                  <strong>{serialProfile?.ubicacion_permitida || 'AMBAS'}</strong>
-                </div>
-                <div className="stat-box">
-                  <span>Equipo de izaje</span>
-                  <strong style={{ color: serialProfile?.requiere_equipo_izaje ? 'var(--color-danger)' : 'var(--color-success)' }}>
-                    {serialProfile?.requiere_equipo_izaje ? 'Requiere grúa/clark' : 'No requiere'}
-                  </strong>
-                </div>
-              </div>
-
-              {serialProfile?.notas && (
-                <div style={{ marginTop: '14px', padding: '10px 14px', background: 'var(--color-canvas)', borderRadius: '6px', border: '1px solid var(--color-border)' }}>
-                  <span style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', display: 'block' }}>Notas técnicas / mantenimiento:</span>
-                  <p style={{ margin: '4px 0 0', fontSize: '0.9rem', color: 'var(--color-text-primary)' }}>
-                    {serialProfile.notas}
-                  </p>
-                </div>
-              )}
-            </div>
-
-            {/* Unidades Serializadas Físicas Registradas */}
-            <div className="detail-section" style={{ marginTop: '20px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                <h4 style={{ margin: 0 }}>Unidades serializadas registradas ({unidadesSeriales.length})</h4>
-                <button
-                  className="button"
-                  style={{ padding: '6px 12px', fontSize: '0.8rem', margin: 0 }}
-                  type="button"
-                  onClick={() => setShowAddUnidad(!showAddUnidad)}
-                >
-                  {showAddUnidad ? 'Cancelar' : '+ Registrar unidad'}
-                </button>
               </div>
 
               {errorUnidad && (
-                <p className="error notice" role="alert" style={{ margin: '8px 0' }}>
+                <p className="mi-alert is-danger" role="alert">
                   {errorUnidad}
                 </p>
               )}
 
-              {/* Formulario para enrolar nueva unidad física */}
               {showAddUnidad && (
-                <form
-                  onSubmit={handleAddSerialUnit}
-                  style={{
-                    background: 'var(--color-canvas)',
-                    padding: '16px',
-                    borderRadius: '6px',
-                    border: '1px solid var(--color-border)',
-                    marginBottom: '16px'
-                  }}
-                >
-                  <h5 style={{ margin: '0 0 10px', fontSize: '0.9rem' }}>Registrar nueva unidad</h5>
-                  <label style={{ maxWidth: '360px' }}>
-                    Número de serie de fábrica (único)
+                <form className="pf-inline-form" onSubmit={handleAddSerialUnit}>
+                  <label>
+                    Número de serie de fábrica
                     <input
                       value={nuevaSerie}
                       onChange={(e) => setNuevaSerie(e.target.value)}
                       placeholder="Ej. SN-GEN-2026-0042"
+                      autoFocus
                       required
                     />
                   </label>
-                  <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
-                    <button className="button" style={{ margin: 0 }} disabled={guardandoUnidad}>
-                      {guardandoUnidad ? 'Guardando…' : 'Guardar unidad'}
-                    </button>
-                    <button
-                      className="button secondary"
-                      type="button"
-                      style={{ margin: 0 }}
-                      onClick={() => setShowAddUnidad(false)}
-                    >
-                      Cancelar
-                    </button>
-                  </div>
+                  <button className="button" type="submit" disabled={guardandoUnidad}>
+                    {guardandoUnidad ? 'Guardando…' : 'Guardar unidad'}
+                  </button>
+                  <button className="button secondary" type="button" onClick={() => setShowAddUnidad(false)}>
+                    Cancelar
+                  </button>
                 </form>
               )}
 
               {loadingUnidades ? (
-                <p className="muted">Cargando unidades serializadas…</p>
+                <p className="mp-state">Cargando unidades…</p>
               ) : unidadesSeriales.length === 0 ? (
-                <p className="empty-state">No hay unidades registradas para este equipo.</p>
+                <p className="pf-empty">Aún no hay unidades registradas de este equipo.</p>
               ) : (
                 <div className="table-wrap">
                   <table>
                     <thead>
                       <tr>
-                        <th>Número de serie</th>
-                        <th>Almacén actual</th>
-                        <th>Estado</th>
-                        <th>Fecha de ingreso</th>
+                        <th scope="col">Número de serie</th>
+                        <th scope="col">Almacén</th>
+                        <th scope="col">Estado</th>
+                        <th scope="col">Ingreso</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {unidadesSeriales.map((u) => (
-                        <tr key={u.id_unidad}>
-                          <td><strong>{u.numero_serie}</strong></td>
-                          <td>{u.almacen?.nombre ?? '—'}</td>
-                          <td>
-                            <span
-                              className="category-pill"
-                              style={{
-                                background: u.estado === 'DISPONIBLE' ? 'var(--color-status-green-bg)' : 'var(--color-status-yellow-bg)',
-                                color: u.estado === 'DISPONIBLE' ? 'var(--color-success)' : 'var(--color-warning)'
-                              }}
-                            >
-                              {capitalizar(u.estado.toLowerCase().replace(/_/g, ' '))}
-                            </span>
-                          </td>
-                          <td style={{ fontSize: '0.82rem' }}>
-                            {new Date(u.fecha_ingreso).toLocaleDateString()}
-                          </td>
-                        </tr>
-                      ))}
+                      {unidadesSeriales.map((u) => {
+                        const est = ESTADO_UNIDAD[u.estado] ?? {
+                          label: capitalizar(u.estado.toLowerCase().replace(/_/g, ' ')),
+                          tone: ''
+                        }
+                        return (
+                          <tr key={u.id_unidad}>
+                            <td>
+                              <strong>{u.numero_serie}</strong>
+                            </td>
+                            <td>{u.almacen?.nombre ?? 'Sin asignar'}</td>
+                            <td>
+                              <span className={`pf-level ${est.tone}`}>{est.label}</span>
+                            </td>
+                            <td>{new Date(u.fecha_ingreso).toLocaleDateString('es-PE')}</td>
+                          </tr>
+                        )
+                      })}
                     </tbody>
                   </table>
                 </div>
               )}
-            </div>
-          </div>
-        ) : (
-          /* =================================================================== */
-          /* VISTA MODO PALETIZADO */
-          /* =================================================================== */
-          <>
-            {!rule && !editingPacking ? (
-              <div style={{ textAlign: 'center', padding: '24px 0' }}>
-                <p className="empty-state" style={{ margin: '0 0 18px' }}>
-                  Este producto aún no tiene regla de empaque.
-                </p>
-                <button
-                  className="button"
-                  type="button"
-                  style={{ margin: 0 }}
-                  onClick={() => setEditingPacking(true)}
-                >
-                  + Asignar regla de empaque
-                </button>
-              </div>
-            ) : editingPacking ? (
-              <form className="product-form" onSubmit={handleSavePackaging}>
-                <h4>{rule ? 'Editar regla de empaque' : 'Asignar regla de empaque'}</h4>
-                <fieldset>
-                  <legend>{usaPaleta ? 'Empaque y paletizado' : 'Empaque (por caja)'}</legend>
-                  <div className="number-grid">
-                    <label>
-                      Tipo de empaque
-                      <select value={formTipo} onChange={(e) => setFormTipo(e.target.value)}>
-                        {TIPOS_EMPAQUE.map((t) => (
-                          <option key={t.value} value={t.value}>
-                            {capitalizar(t.singular)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      Unidades por {formSingular}
-                      <input
-                        type="number"
-                        min="1"
-                        step="1"
-                        value={formUnits}
-                        onChange={(e) => setFormUnits(e.target.value)}
-                        required
-                      />
-                    </label>
-                    {usaPaleta && (
-                      <>
-                        <label>
-                          {capitalizar(formPlural)} por fila
-                          <input
-                            type="number"
-                            min="1"
-                            step="1"
-                            value={formBoxesLayer}
-                            onChange={(e) => setFormBoxesLayer(e.target.value)}
-                            required
-                          />
-                        </label>
-                        <label>
-                          Filas por paleta
-                          <input
-                            type="number"
-                            min="1"
-                            step="1"
-                            value={formLayers}
-                            onChange={(e) => setFormLayers(e.target.value)}
-                            required
-                          />
-                        </label>
-                      </>
-                    )}
-                  </div>
-
-                  <EmpaqueJerarquia
-                    tipoEmpaque={formTipo}
-                    unidadesPorEmpaque={formUnits}
-                    empaquesPorFila={formBoxesLayer}
-                    filasPorPaleta={formLayers}
-                    usaPaleta={usaPaleta}
-                  />
-
+            </section>
+          </>
+        ) : editingPacking ? (
+          /* ============================ EDITAR EMPAQUE ============================ */
+          <form className="product-form mp-form pf-section" onSubmit={handleSavePackaging} aria-labelledby="pf-edit">
+            <h3 id="pf-edit" className="pf-section-title">
+              {rule ? 'Modificar empaque' : 'Asignar regla de empaque'}
+            </h3>
+            <div className="pf-edit-grid">
+              <div className="mp-form-main">
+                <div className="mp-fields mp-fields-2">
+                  <label>
+                    Tipo de empaque
+                    <select value={formTipo} onChange={(e) => setFormTipo(e.target.value)}>
+                      {TIPOS_EMPAQUE.map((t) => (
+                        <option key={t.value} value={t.value}>
+                          {capitalizar(t.singular)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Unidades por {formSingular}
+                    <input type="number" min="1" step="1" value={formUnits} onChange={(e) => setFormUnits(e.target.value)} required />
+                  </label>
                   {usaPaleta && (
-                    <label style={{ display: 'grid', gap: '6px', margin: '12px 0 0', fontWeight: 600, fontSize: '0.85rem' }}>
-                      Notas del patrón de armado (opcional)
-                      <input
-                        value={formNotes}
-                        onChange={(e) => setFormNotes(e.target.value)}
-                        placeholder="Ej. 6 cajas horizontales + 2 verticales"
-                      />
-                    </label>
-                  )}
-
-                  <div className="number-grid" style={{ marginTop: '12px' }}>
-                    <label>
-                      Largo (cm)
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.1"
-                        value={formLargo}
-                        onChange={(e) => setFormLargo(e.target.value)}
-                      />
-                    </label>
-                    <label>
-                      Ancho (cm)
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.1"
-                        value={formAncho}
-                        onChange={(e) => setFormAncho(e.target.value)}
-                      />
-                    </label>
-                    <label>
-                      Alto (cm)
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.1"
-                        value={formAlto}
-                        onChange={(e) => setFormAlto(e.target.value)}
-                      />
-                    </label>
-                    <label>
-                      Peso (kg)
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={formPeso}
-                        onChange={(e) => setFormPeso(e.target.value)}
-                      />
-                    </label>
-                  </div>
-                </fieldset>
-
-                <div style={{ display: 'flex', gap: '10px', marginTop: '16px' }}>
-                  <button className="button" style={{ margin: 0 }} disabled={savingPacking}>
-                    {savingPacking ? 'Guardando…' : 'Guardar empaque'}
-                  </button>
-                  {rule && (
-                    <button
-                      className="button secondary"
-                      type="button"
-                      style={{ margin: 0 }}
-                      onClick={() => setEditingPacking(false)}
-                    >
-                      Cancelar
-                    </button>
+                    <>
+                      <label>
+                        {capitalizar(formPlural)} por fila
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={formBoxesLayer}
+                          onChange={(e) => setFormBoxesLayer(e.target.value)}
+                          required
+                        />
+                      </label>
+                      <label>
+                        Filas por paleta
+                        <input type="number" min="1" step="1" value={formLayers} onChange={(e) => setFormLayers(e.target.value)} required />
+                      </label>
+                    </>
                   )}
                 </div>
-              </form>
-            ) : rule ? (
-              <>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
-                  <button
-                    className="btn-detail"
-                    type="button"
-                    onClick={() => setEditingPacking(true)}
-                  >
-                    ✎ Modificar empaque
-                  </button>
-                </div>
 
-                <div className="detail-section">
-                  <h4>{usaPaleta ? 'Empaque y paletizado' : 'Empaque por caja'}</h4>
-                  <EmpaqueJerarquia
-                    tipoEmpaque={regla.tipoEmpaque}
-                    unidadesPorEmpaque={regla.unidadesPorEmpaque}
-                    empaquesPorFila={regla.empaquesPorFila}
-                    filasPorPaleta={regla.filasPorPaleta}
-                    usaPaleta={usaPaleta}
-                  />
-                  <div className="detail-stats-grid" style={{ marginTop: '12px' }}>
-                    <div className="stat-box">
-                      <span>Unidades por {empSingular}</span>
-                      <strong>{formatoNumero(regla.unidadesPorEmpaque)}</strong>
-                    </div>
-                    {usaPaleta ? (
-                      <>
-                        <div className="stat-box">
-                          <span>{capitalizar(empPlural)} por fila</span>
-                          <strong>{formatoNumero(regla.empaquesPorFila)}</strong>
-                        </div>
-                        <div className="stat-box">
-                          <span>Filas por paleta</span>
-                          <strong>{formatoNumero(regla.filasPorPaleta)}</strong>
-                        </div>
-                        <div className="stat-box highlight">
-                          <span>{capitalizar(empPlural)} por paleta</span>
-                          <strong>{formatoNumero(regla.empaquesPorPaleta)}</strong>
-                        </div>
-                        <div className="stat-box highlight">
-                          <span>Unidades por paleta</span>
-                          <strong>{formatoNumero(regla.unidadesPorPaleta)}</strong>
-                        </div>
-                        <div className="stat-box">
-                          <span>Regla de orden</span>
-                          <strong>Máx. 1 pucho con 1 {empSingular} abierto</strong>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="stat-box">
-                        <span>Regla de orden</span>
-                        <strong>Cajas cerradas + máx. 1 caja abierta</strong>
-                      </div>
-                    )}
-                  </div>
+                <p className="mp-subhead">Medidas de cada {formSingular}</p>
+                <div className="mp-fields mp-fields-4">
+                  <label>
+                    Largo (cm)
+                    <input type="number" min="0" step="0.1" value={formLargo} onChange={(e) => setFormLargo(e.target.value)} />
+                  </label>
+                  <label>
+                    Ancho (cm)
+                    <input type="number" min="0" step="0.1" value={formAncho} onChange={(e) => setFormAncho(e.target.value)} />
+                  </label>
+                  <label>
+                    Alto (cm)
+                    <input type="number" min="0" step="0.1" value={formAlto} onChange={(e) => setFormAlto(e.target.value)} />
+                  </label>
+                  <label>
+                    Peso (kg)
+                    <input type="number" min="0" step="0.01" value={formPeso} onChange={(e) => setFormPeso(e.target.value)} />
+                  </label>
                 </div>
-
-                {(rule.largo_caja_cm || rule.ancho_caja_cm || rule.alto_caja_cm || rule.peso_caja_kg) && (
-                  <div className="detail-section">
-                    <h4>Medidas y volumen</h4>
-                    <div className="detail-stats-grid">
-                      <div className="stat-box">
-                        <span>Medidas de cada {empSingular} (cm)</span>
-                        <strong>
-                          {rule.largo_caja_cm ?? '—'} × {rule.ancho_caja_cm ?? '—'} × {rule.alto_caja_cm ?? '—'}
-                        </strong>
-                      </div>
-                      <div className="stat-box">
-                        <span>Peso de cada {empSingular}</span>
-                        <strong>{rule.peso_caja_kg ? `${rule.peso_caja_kg} kg` : '—'}</strong>
-                      </div>
-                      {usaPaleta && altoPaletaCm !== null && (
-                        <div className="stat-box highlight">
-                          <span>Alto estimado paleta</span>
-                          <strong>{altoPaletaCm.toFixed(1)} cm</strong>
-                        </div>
-                      )}
-                      {volumenCajaM3 !== null && (
-                        <div className="stat-box">
-                          <span>Volumen de cada {empSingular}</span>
-                          <strong>{volumenCajaM3.toFixed(4)} m³</strong>
-                        </div>
-                      )}
-                      {usaPaleta && volumenPaletaM3 !== null && (
-                        <div className="stat-box highlight">
-                          <span>Volumen de la paleta</span>
-                          <strong>{volumenPaletaM3.toFixed(3)} m³</strong>
-                        </div>
-                      )}
-                      {usaPaleta && pesoPaletaKg !== null && (
-                        <div className="stat-box highlight">
-                          <span>Peso estimado de la paleta</span>
-                          <strong>{pesoPaletaKg.toFixed(1)} kg</strong>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
 
                 {usaPaleta && (
-                <div className="detail-section">
-                  <h4>Patrón de armado</h4>
-                  {rule.notas_armado ? (
-                    <p style={{ margin: '0 0 10px', fontSize: '0.92rem', color: 'var(--color-text-primary)' }}>
-                      <strong>Instrucciones:</strong> {rule.notas_armado}
-                    </p>
-                  ) : (
-                    <p className="muted" style={{ margin: '0 0 10px', fontSize: '0.85rem' }}>
-                      Sin notas específicas de armado registradas.
-                    </p>
-                  )}
-
-                  {rule.imagen_armado_path ? (
-                    <div className="diagram-box">
-                      <p style={{ margin: '0 0 10px', fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
-                        Diagrama almacenado en: <code>{rule.imagen_armado_path}</code>
-                      </p>
-                      {loadingImage ? (
-                        <p className="muted">Cargando esquema desde Supabase Storage…</p>
-                      ) : signedImageUrl ? (
-                        <div>
-                          <img src={signedImageUrl} alt={`Esquema de ${product.sku}`} />
-                          <div style={{ marginTop: '10px' }}>
-                            <a
-                              href={signedImageUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="link-button"
-                              style={{ fontSize: '0.82rem' }}
-                            >
-                              Ver imagen completa en nueva pestaña ↗
-                            </a>
-                          </div>
-                        </div>
-                      ) : (
-                        <p className="notice" style={{ margin: '10px 0 0' }}>
-                          No se pudo generar la URL de lectura de la imagen o no cuentas con los permisos requeridos.
-                        </p>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="muted" style={{ fontSize: '0.85rem' }}>
-                      No se ha adjuntado un diagrama de armado para este producto.
-                    </p>
-                  )}
-                </div>
+                  <label>
+                    Cómo se arma la paleta (opcional)
+                    <input
+                      value={formNotes}
+                      onChange={(e) => setFormNotes(e.target.value)}
+                      placeholder="Ej. 6 cajas horizontales y 2 verticales"
+                    />
+                  </label>
                 )}
-              </>
-            ) : null}
+              </div>
+
+              <aside className="mp-preview">
+                <p className="mp-preview-title">Así queda el empaque</p>
+                <EmpaqueJerarquia
+                  tipoEmpaque={formTipo}
+                  unidadesPorEmpaque={formUnits}
+                  empaquesPorFila={formBoxesLayer}
+                  filasPorPaleta={formLayers}
+                  usaPaleta={usaPaleta}
+                />
+              </aside>
+            </div>
+
+            <div className="mp-form-actions">
+              <button className="button" type="submit" disabled={savingPacking}>
+                {savingPacking ? 'Guardando…' : 'Guardar empaque'}
+              </button>
+              <button className="button secondary" type="button" onClick={() => setEditingPacking(false)}>
+                Cancelar
+              </button>
+            </div>
+          </form>
+        ) : !rule ? (
+          /* ============================ SIN REGLA ============================ */
+          <section className="pf-section pf-missing">
+            <h3 className="pf-section-title">Falta la regla de empaque</h3>
+            <p className="pf-note-text">
+              Sin ella no se puede calcular cuántas {usaPaleta ? 'paletas' : 'cajas'} ocupa una orden ni recibir este
+              producto por paleta.
+            </p>
+            <div>
+              <button className="button" type="button" onClick={openEditor}>
+                Asignar regla de empaque
+              </button>
+            </div>
+          </section>
+        ) : (
+          /* ============================ EMPAQUE ============================ */
+          <>
+            <section className="pf-section" aria-labelledby="pf-empaque">
+              <div className="pf-section-head">
+                <h3 id="pf-empaque" className="pf-section-title">
+                  {usaPaleta ? 'Cómo se empaca y paletiza' : 'Cómo se empaca'}
+                </h3>
+                <button className="button secondary button-sm" type="button" onClick={openEditor}>
+                  Modificar empaque
+                </button>
+              </div>
+              <EmpaqueJerarquia
+                tipoEmpaque={regla.tipoEmpaque}
+                unidadesPorEmpaque={regla.unidadesPorEmpaque}
+                empaquesPorFila={regla.empaquesPorFila}
+                filasPorPaleta={regla.filasPorPaleta}
+                usaPaleta={usaPaleta}
+              />
+              <dl className="pf-facts">
+                <div>
+                  <dt>Unidades por {empSingular}</dt>
+                  <dd>{formatoNumero(regla.unidadesPorEmpaque)}</dd>
+                </div>
+                {usaPaleta && (
+                  <>
+                    <div>
+                      <dt>{capitalizar(empPlural)} por fila</dt>
+                      <dd>{formatoNumero(regla.empaquesPorFila)}</dd>
+                    </div>
+                    <div>
+                      <dt>Filas por paleta</dt>
+                      <dd>{formatoNumero(regla.filasPorPaleta)}</dd>
+                    </div>
+                    <div>
+                      <dt>{capitalizar(empPlural)} por paleta</dt>
+                      <dd>{formatoNumero(regla.empaquesPorPaleta)}</dd>
+                    </div>
+                  </>
+                )}
+                <div className="pf-fact-wide">
+                  <dt>Al despachar</dt>
+                  <dd>
+                    {usaPaleta
+                      ? `Paletas completas y como máximo un pucho con un ${empSingular} abierto`
+                      : 'Cajas cerradas y como máximo una caja abierta'}
+                  </dd>
+                </div>
+              </dl>
+            </section>
+
+            <section className="pf-section" aria-labelledby="pf-medidas">
+              <h3 id="pf-medidas" className="pf-section-title">
+                Medidas y peso
+              </h3>
+              {tieneMedidas ? (
+                <dl className="pf-facts">
+                  <div>
+                    <dt>Medidas de cada {empSingular}</dt>
+                    <dd>
+                      {rule.largo_caja_cm ?? '?'} × {rule.ancho_caja_cm ?? '?'} × {rule.alto_caja_cm ?? '?'} cm
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Peso de cada {empSingular}</dt>
+                    <dd>{rule.peso_caja_kg ? `${num(Number(rule.peso_caja_kg), 2)} kg` : 'Sin dato'}</dd>
+                  </div>
+                  {volumenCajaM3 !== null && (
+                    <div>
+                      <dt>Volumen de cada {empSingular}</dt>
+                      <dd>{num(volumenCajaM3, 4)} m³</dd>
+                    </div>
+                  )}
+                  {usaPaleta && altoPaletaCm !== null && (
+                    <div>
+                      <dt>Alto de la paleta</dt>
+                      <dd>
+                        {num(altoPaletaCm, 1)} cm <span className="pf-dd-note">incluye {ALTO_BASE_PALETA_CM} cm de base</span>
+                      </dd>
+                    </div>
+                  )}
+                  {usaPaleta && volumenPaletaM3 !== null && (
+                    <div>
+                      <dt>Volumen de la paleta</dt>
+                      <dd>{num(volumenPaletaM3, 3)} m³</dd>
+                    </div>
+                  )}
+                  {usaPaleta && pesoPaletaKg !== null && (
+                    <div>
+                      <dt>Peso de la paleta</dt>
+                      <dd>
+                        {num(pesoPaletaKg, 1)} kg <span className="pf-dd-note">incluye {PESO_PALETA_KG} kg de madera</span>
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+              ) : (
+                <p className="pf-empty">
+                  Sin medidas registradas. Agrégalas en Modificar empaque para{' '}
+                  {usaPaleta ? 'estimar el alto, volumen y peso de la paleta.' : `calcular el volumen de cada ${empSingular}.`}
+                </p>
+              )}
+            </section>
+
+            {usaPaleta && (
+              <section className="pf-section" aria-labelledby="pf-armado">
+                <h3 id="pf-armado" className="pf-section-title">
+                  Patrón de armado
+                </h3>
+                {rule.notas_armado ? (
+                  <p className="pf-note">{rule.notas_armado}</p>
+                ) : (
+                  <p className="pf-empty">Sin indicaciones de armado.</p>
+                )}
+                {rule.imagen_armado_path &&
+                  (loadingImage ? (
+                    <p className="mp-state">Cargando el diagrama…</p>
+                  ) : signedImageUrl ? (
+                    <figure className="pf-diagram">
+                      <img src={signedImageUrl} alt={`Diagrama de armado de ${product.sku}`} />
+                      <figcaption>
+                        <a href={signedImageUrl} target="_blank" rel="noreferrer" className="link-button">
+                          Abrir el diagrama en otra pestaña
+                        </a>
+                      </figcaption>
+                    </figure>
+                  ) : (
+                    <p className="mi-alert is-warning">No se pudo abrir el diagrama. Revisa que tengas permiso de lectura.</p>
+                  ))}
+              </section>
+            )}
           </>
         )}
 
-        <div style={{ display: 'flex', justifyContent: onDeleteProduct && product ? 'space-between' : 'flex-end', alignItems: 'center', marginTop: '22px', borderTop: '1px solid var(--color-border)', paddingTop: '16px' }}>
-          {onDeleteProduct && product && (
+        {/* Pie */}
+        {onDeleteProduct && (
+          <footer className="pf-foot">
             <button
-              className="button secondary"
+              className="pf-delete"
               type="button"
-              style={{ color: 'var(--color-danger)', borderColor: 'rgba(179, 64, 42, 0.4)' }}
               onClick={() => {
                 const target = product
                 onClose()
@@ -733,11 +737,8 @@ export function ProductDetailModal({
             >
               Eliminar producto
             </button>
-          )}
-          <button className="button secondary" type="button" onClick={onClose}>
-            Cerrar ficha
-          </button>
-        </div>
+          </footer>
+        )}
       </div>
     </div>
   )

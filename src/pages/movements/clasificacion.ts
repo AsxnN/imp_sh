@@ -1,0 +1,45 @@
+import type { MovementLog } from './types'
+
+/**
+ * Clase operativa de un asiento del kardex.
+ *
+ * - Un traslado se asienta en dos filas: DESPACHO_COMPLETO con destino (sale del origen)
+ *   e INGRESO_* con destino (entra al destino); ambas llevan un motivo que empieza con "Transferencia".
+ * - Los ingresos normales también guardan `destino_almacen` (el almacén que recibe), así que
+ *   tener destino NO basta para decir que es un traslado.
+ * - Una salida fuera de la empresa no tiene destino.
+ */
+export type ClaseMovimiento = 'INGRESO' | 'TRASLADO_SALE' | 'TRASLADO_ENTRA' | 'SALIDA' | 'AJUSTE' | 'OTRO'
+
+const esTransferencia = (m: MovementLog) => (m.motivo ?? '').trim().toLowerCase().startsWith('transferencia')
+
+export function claseMovimiento(m: MovementLog): ClaseMovimiento {
+  const ingreso = m.tipo === 'INGRESO_COMPLETO' || m.tipo === 'INGRESO_PUCHO'
+  const egreso = m.tipo === 'DESPACHO_COMPLETO' || m.tipo === 'RETIRO_PARCIAL' || m.tipo === 'SALIDA'
+  if (m.tipo === 'AJUSTE') return 'AJUSTE'
+  if (ingreso) return esTransferencia(m) ? 'TRASLADO_ENTRA' : 'INGRESO'
+  if (egreso) return m.destino_almacen !== null ? 'TRASLADO_SALE' : 'SALIDA'
+  return 'OTRO'
+}
+
+export const CLASE_INFO: Record<ClaseMovimiento, { label: string; tone: string; signo: '+' | '-' | '' }> = {
+  INGRESO: { label: 'Ingreso', tone: 'is-success', signo: '+' },
+  TRASLADO_SALE: { label: 'Traslado, sale', tone: 'is-brand', signo: '-' },
+  TRASLADO_ENTRA: { label: 'Traslado, entra', tone: 'is-brand', signo: '+' },
+  SALIDA: { label: 'Salida de la empresa', tone: 'is-danger', signo: '-' },
+  AJUSTE: { label: 'Ajuste de conteo', tone: 'is-warning', signo: '' },
+  OTRO: { label: 'Otro', tone: '', signo: '' }
+}
+
+/** Detalle del tipo técnico, en lenguaje operativo. */
+export const TIPO_DETALLE: Record<string, string> = {
+  INGRESO_COMPLETO: 'Paleta completa',
+  INGRESO_PUCHO: 'Pucho',
+  DESPACHO_COMPLETO: 'Paleta completa',
+  RETIRO_PARCIAL: 'Retiro parcial',
+  AJUSTE: 'Ajuste',
+  SALIDA: 'Salida'
+}
+
+export const fechaHora = (iso: string) =>
+  new Date(iso).toLocaleString('es-PE', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })

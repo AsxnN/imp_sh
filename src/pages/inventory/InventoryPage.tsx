@@ -27,7 +27,7 @@ type Props = {
   onGoToMovements?: () => void
 }
 
-export function InventoryPage({ onBack, onGoToMovements }: Props) {
+export function InventoryPage({ onGoToMovements }: Props) {
   const { profile } = useAuth()
   const isAdmin = Boolean(profile?.roles.includes('ADMINISTRADOR'))
   const canOperate = Boolean(profile?.roles.some((r) => r === 'ADMINISTRADOR' || r === 'OPERARIO'))
@@ -311,13 +311,11 @@ export function InventoryPage({ onBack, onGoToMovements }: Props) {
   }
 
   async function handleDeleteWarehouse(wh: Warehouse) {
-    if (!window.confirm(`¿Eliminar el almacén "${wh.nombre}"? Si tiene existencias o movimientos no se podrá eliminar; en ese caso desactívalo.`)) {
-      return
-    }
+    // La confirmación la muestra WarehouseAdminSubView
     setError(null)
     const { error: delErr } = await supabase.from('almacen').delete().eq('id_almacen', wh.id_almacen)
     if (delErr) {
-      setError(`No se puede eliminar porque tiene registros asociados (inventario o movimientos). Desactívalo en su lugar. Detalle: ${delErr.message}`)
+      setError(`No se pudo eliminar ${wh.nombre} porque tiene existencias o movimientos registrados. Desactívalo para conservar su historial.`)
       return
     }
     await logCatalogChange({ tabla: 'almacen', operacion: 'DELETE', id_registro: wh.id_almacen, datos_anteriores: wh })
@@ -350,71 +348,68 @@ export function InventoryPage({ onBack, onGoToMovements }: Props) {
   }
 
   if (loading) {
-    return <main className="screen-message">Cargando almacenes y existencias…</main>
+    return <p className="mp-state">Cargando almacenes y existencias…</p>
   }
 
   return (
-    <section className="products-page">
-      <div className="page-heading">
+    <section className="products-page inv-page">
+      <header className="page-head">
         <div>
-          <button className="link-back" type="button" onClick={onBack}>
-            <span aria-hidden="true">‹</span> Volver al panel principal
-          </button>
-          <div className="view-title-row">
-            <h2>Inventario y almacenes</h2>
-            <span className="module-code-badge">MOD-02</span>
-          </div>
-          <p className="page-lead">Existencias por almacén según su presentación: paletas, cajas o equipos, y dónde están ubicadas.</p>
+          <h1 className="page-title">Inventario y almacenes</h1>
+          <p className="page-lead">
+            Qué hay en cada almacén, cómo está guardado (paletas, cajas o equipos) y en qué ubicación.
+          </p>
         </div>
-        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="page-head-actions">
           <button
-            className="btn-secondary"
+            className="button secondary"
             type="button"
+            disabled={selectedWarehouseId === null || loadingStock}
             onClick={() => selectedWarehouseId && void loadWarehouseInventory(selectedWarehouseId)}
           >
-            Actualizar
+            {loadingStock ? 'Actualizando…' : 'Actualizar'}
           </button>
-          {canOperate && warehouses.length > 0 && (
-            <button className="btn-primary" type="button" onClick={() => openStockModal('ingreso')} style={{ margin: 0 }}>
-              + Ingresar stock
+          {canOperate && warehouses.length > 0 && currentTab !== 'config' && (
+            <button className="button" type="button" onClick={() => openStockModal('ingreso')}>
+              Ingresar stock
             </button>
           )}
         </div>
-      </div>
+      </header>
 
       {error && (
-        <p className="error notice" role="alert" style={{ margin: '14px 0' }}>
-          {error}
-        </p>
+        <div className="notice-bar is-danger" role="alert">
+          <span>{error}</span>
+          <button type="button" className="notice-bar-close" onClick={() => setError(null)}>
+            Cerrar
+          </button>
+        </div>
       )}
       {successMsg && (
-        <div className="notice" role="status" style={{ margin: '14px 0', display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
+        <div className="notice-bar is-success" role="status">
           <span>{successMsg}</span>
-          <button type="button" className="btn-detail" onClick={() => setSuccessMsg(null)} aria-label="Cerrar mensaje">
-            ✕
+          <button type="button" className="notice-bar-close" onClick={() => setSuccessMsg(null)}>
+            Cerrar
           </button>
         </div>
       )}
 
       {warehouses.length === 0 && (
-        <div className="panel" style={{ padding: '24px' }}>
-          <h3 style={{ marginTop: 0 }}>Aún no hay almacenes</h3>
-          <p className="muted" style={{ margin: '0 0 14px' }}>
-            Crea al menos un almacén (por ejemplo Importaciones, Store o Construcción) con su prefijo RFID para empezar a ingresar stock.
-          </p>
+        <div className="mp-state mp-state-empty">
+          <p>Aún no hay almacenes. Crea al menos uno, con su prefijo de tags, para empezar a ingresar stock.</p>
           {isAdmin ? (
             <button
-              className="btn-primary"
+              className="button"
               type="button"
               onClick={() => {
                 setEditingWh(null)
                 setShowWhModal(true)
               }}
             >
-              + Crear almacén
+              Crear almacén
             </button>
           ) : (
-            <p className="muted" style={{ margin: 0 }}>Pide a un administrador que registre los almacenes.</p>
+            <p>Pide a un administrador que registre los almacenes.</p>
           )}
         </div>
       )}
@@ -432,36 +427,44 @@ export function InventoryPage({ onBack, onGoToMovements }: Props) {
       <OperationalAlertsBanner
         alerts={systemAlerts}
         onResolveAlert={async (idAlerta) => {
-          await locationService.resolveAlert(idAlerta)
-          setSystemAlerts((prev) => prev.filter((a) => a.id_alerta !== idAlerta))
-          setSuccessMsg('Alerta marcada como verificada.')
+          try {
+            await locationService.resolveAlert(idAlerta)
+            setSystemAlerts((prev) => prev.filter((a) => a.id_alerta !== idAlerta))
+            setSuccessMsg('Alerta marcada como verificada.')
+          } catch (err: unknown) {
+            setError(`No se pudo marcar la alerta: ${err instanceof Error ? err.message : String(err)}`)
+          }
         }}
       />
 
       {warehouses.length > 0 && (
-      <nav className="module-tabs" aria-label="Secciones de inventario">
-        <button className={currentTab === 'stock' ? 'active' : ''} type="button" onClick={() => setCurrentTab('stock')}>
-          Existencias
-        </button>
-        <button className={currentTab === 'ubicaciones' ? 'active' : ''} type="button" onClick={() => setCurrentTab('ubicaciones')}>
-          Ubicaciones ({activePallets.length} {activePallets.length === 1 ? 'paleta' : 'paletas'})
-        </button>
-        {isAdmin && (
-          <button className={currentTab === 'config' ? 'active' : ''} type="button" onClick={() => setCurrentTab('config')}>
-            Configuración
-          </button>
-        )}
-      </nav>
-      )}
-
-      {onGoToMovements && warehouses.length > 0 && currentTab !== 'config' && (
-        <p className="muted" style={{ margin: '0 0 12px', fontSize: '13px' }}>
-          El historial (Kardex), las transferencias y las salidas se gestionan en{' '}
-          <button type="button" className="link-back" style={{ padding: 0 }} onClick={onGoToMovements}>
-            Movimientos
-          </button>
-          .
-        </p>
+        <div className="inv-tabs-row">
+          <nav className="module-tabs" aria-label="Secciones de inventario">
+            {(
+              [
+                { id: 'stock', label: 'Existencias', count: inventory.filter((i) => Number(i.stock_real) > 0).length },
+                { id: 'ubicaciones', label: 'Ubicaciones', count: activePallets.length },
+                ...(isAdmin ? [{ id: 'config', label: 'Configuración', count: warehouses.length }] : [])
+              ] as { id: Tab; label: string; count?: number }[]
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={currentTab === t.id ? 'active' : ''}
+                aria-current={currentTab === t.id ? 'page' : undefined}
+                onClick={() => setCurrentTab(t.id)}
+              >
+                {t.label}
+                {t.count !== undefined && <span className="tab-count">{t.count}</span>}
+              </button>
+            ))}
+          </nav>
+          {onGoToMovements && currentTab !== 'config' && (
+            <button type="button" className="link-button inv-tabs-link" onClick={onGoToMovements}>
+              Ver kardex y salidas en Movimientos
+            </button>
+          )}
+        </div>
       )}
 
       {currentTab === 'stock' && warehouses.length > 0 && (
@@ -477,6 +480,7 @@ export function InventoryPage({ onBack, onGoToMovements }: Props) {
           onIngresar={(id) => (canOperate ? openStockModal('ingreso', id) : setError('Tu rol no permite ingresar stock.'))}
           onAjustarConteo={(id) => (canOperate ? openStockModal('conteo', id) : setError('Tu rol no permite ajustar conteos.'))}
           onInspectSerial={(product, units) => setInspectSerialProd({ product, units })}
+          canOperate={canOperate}
         />
       )}
 
@@ -530,14 +534,16 @@ export function InventoryPage({ onBack, onGoToMovements }: Props) {
         onOpenEnrollModal={(prodId) => openStockModal('ingreso', prodId)}
       />
 
+      {showWhModal && (
       <WarehouseCrudModal
+        key={editingWh?.id_almacen ?? 'nuevo'}
         warehouses={warehouses}
-        isOpen={showWhModal}
         onClose={() => setShowWhModal(false)}
         editingWh={editingWh}
         onSaveWarehouse={handleSaveWarehouse}
         saving={savingWh}
       />
+      )}
     </section>
   )
 }

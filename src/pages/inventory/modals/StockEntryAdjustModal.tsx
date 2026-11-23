@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { supabase } from '../../../lib/supabase'
 import { locationService } from '../../../services/locationService'
 import { MODO_INFO, capitalizar, concordar, formatoNumero, nombreEmpaque, normalizarModo } from '../../products/empaque'
@@ -26,8 +26,13 @@ type Props = {
  *  - Serializado: equipo por número de serie (sin tag)
  * Modo "conteo": conteo físico absoluto de un producto Por caja.
  */
-export function StockEntryAdjustModal({
-  isOpen,
+export function StockEntryAdjustModal(props: Props) {
+  if (!props.isOpen) return null
+  // Se monta de nuevo en cada apertura: el formulario siempre empieza limpio
+  return <StockForm key={`${props.mode}-${props.initialProductId ?? ''}`} {...props} />
+}
+
+function StockForm({
   mode,
   onClose,
   warehouseId,
@@ -38,44 +43,42 @@ export function StockEntryAdjustModal({
   initialProductId,
   onSaved
 }: Props) {
-  const [productId, setProductId] = useState('')
-  const [tipoPaleta, setTipoPaleta] = useState<'COMPLETO' | 'PUCHO'>('COMPLETO')
-  const [uidTag, setUidTag] = useState('')
-  const [empaques, setEmpaques] = useState('0')
-  const [sueltas, setSueltas] = useState('0')
-  const [numeroSerie, setNumeroSerie] = useState('')
-  const [estadoSerie, setEstadoSerie] = useState<'DISPONIBLE' | 'EN_MANTENIMIENTO'>('DISPONIBLE')
-  const [motivo, setMotivo] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
   const productosElegibles = useMemo(
-    () =>
-      mode === 'conteo'
-        ? allProducts.filter((p) => normalizarModo(p.modo_manejo) === 'PICKING_CAJA')
-        : allProducts,
+    () => (mode === 'conteo' ? allProducts.filter((p) => normalizarModo(p.modo_manejo) === 'PICKING_CAJA') : allProducts),
     [allProducts, mode]
   )
+  const cantidadesDe = (id: string) => {
+    const inv = inventory.find((i) => String(i.id_producto) === id)
+    return mode === 'conteo'
+      ? { empaques: String(inv?.cajas_cerradas ?? 0), sueltas: String(inv?.unidades_caja_abierta ?? 0) }
+      : { empaques: '0', sueltas: '0' }
+  }
 
+  const [productId, setProductId] = useState(
+    () => initialProductId || (productosElegibles[0] ? String(productosElegibles[0].id_producto) : '')
+  )
+  const [tipoPaleta, setTipoPaleta] = useState<'COMPLETO' | 'PUCHO'>('COMPLETO')
+  const [uidTag, setUidTag] = useState('')
+  const [empaques, setEmpaques] = useState(() => cantidadesDe(productId).empaques)
+  const [sueltas, setSueltas] = useState(() => cantidadesDe(productId).sueltas)
+  const [numeroSerie, setNumeroSerie] = useState('')
+  const [estadoSerie, setEstadoSerie] = useState<'DISPONIBLE' | 'EN_MANTENIMIENTO'>('DISPONIBLE')
+  const [motivo, setMotivo] = useState(mode === 'conteo' ? 'Conteo físico' : 'Ingreso de stock')
+  const [saving, setSaving] = useState(false)
+  const [sugiriendo, setSugiriendo] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const onCloseRef = useRef(onClose)
   useEffect(() => {
-    if (!isOpen) return
-    const inicial = initialProductId || (productosElegibles[0] ? String(productosElegibles[0].id_producto) : '')
-    setProductId(inicial)
-    setTipoPaleta('COMPLETO')
-    setUidTag('')
-    setNumeroSerie('')
-    setEstadoSerie('DISPONIBLE')
-    setMotivo(mode === 'conteo' ? 'Conteo físico' : 'Ingreso de stock')
-    setError(null)
-    if (mode === 'conteo') {
-      const inv = inventory.find((i) => String(i.id_producto) === inicial)
-      setEmpaques(String(inv?.cajas_cerradas ?? 0))
-      setSueltas(String(inv?.unidades_caja_abierta ?? 0))
-    } else {
-      setEmpaques('0')
-      setSueltas('0')
+    onCloseRef.current = onClose
+  })
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseRef.current()
     }
-  }, [isOpen, initialProductId, mode, productosElegibles, inventory])
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   const producto = productosElegibles.find((p) => String(p.id_producto) === productId) ?? null
   const modo = normalizarModo(producto?.modo_manejo)
@@ -83,30 +86,33 @@ export function StockEntryAdjustModal({
   const upc = Math.max(1, producto?.unidades_por_caja || 1)
   const porPaleta = Math.max(1, producto?.cajas_por_paleta || 1)
   const actual = inventory.find((i) => String(i.id_producto) === productId)
+  const stockActual = Number(actual?.stock_real) || 0
 
   const nEmpaques = Math.max(0, Math.floor(Number(empaques) || 0))
   const nSueltas = Math.max(0, Math.floor(Number(sueltas) || 0))
+  const paletaCompleta = modo === 'PALETIZADO' && tipoPaleta === 'COMPLETO'
 
-  const unidades =
-    modo === 'SERIALIZADO'
-      ? 1
-      : modo === 'PALETIZADO' && tipoPaleta === 'COMPLETO'
-        ? porPaleta * upc
-        : nEmpaques * upc + nSueltas
+  const unidades = modo === 'SERIALIZADO' ? 1 : paletaCompleta ? porPaleta * upc : nEmpaques * upc + nSueltas
+  const diferencia = unidades - stockActual
+
+  const singular = nombreEmpaque(tipo, 1)
+  const plural = nombreEmpaque(tipo, 2)
+  const cerradas = concordar(tipo, 2, 'cerrad')
+  const abierta = concordar(tipo, 1, 'abiert')
 
   function validar(): string | null {
-    if (!warehouseId) return 'Selecciona un almacén.'
-    if (!producto) return 'Selecciona un producto.'
+    if (!warehouseId) return 'Elige un almacén.'
+    if (!producto) return 'Elige un producto.'
     if (modo !== 'SERIALIZADO' && !producto.tiene_regla) return 'El producto no tiene regla de empaque. Complétala en Maestros y empaque.'
-    if (modo === 'SERIALIZADO') return numeroSerie.trim() ? null : 'El número de serie es obligatorio.'
-    if (modo === 'PALETIZADO' && !uidTag.trim()) return 'El código del tag RFID es obligatorio.'
-    const necesitaCantidad = mode === 'ingreso' && !(modo === 'PALETIZADO' && tipoPaleta === 'COMPLETO')
-    if (necesitaCantidad && nEmpaques === 0 && nSueltas === 0) return 'Indica al menos un empaque cerrado o unidades sueltas.'
-    if (nSueltas >= upc && !(modo === 'PALETIZADO' && tipoPaleta === 'COMPLETO')) {
-      return `Las unidades sueltas deben ser menos de ${upc}: con ${upc} se completa un ${nombreEmpaque(tipo, 1)}.`
+    if (modo === 'SERIALIZADO') return numeroSerie.trim() ? null : 'Escribe el número de serie.'
+    if (modo === 'PALETIZADO' && !uidTag.trim()) return 'Escribe o sugiere el código del tag RFID.'
+    const necesitaCantidad = mode === 'ingreso' && !paletaCompleta
+    if (necesitaCantidad && nEmpaques === 0 && nSueltas === 0) return `Indica al menos ${singular === 'caja' ? 'una' : 'un'} ${singular} o unidades sueltas.`
+    if (nSueltas >= upc && !paletaCompleta) {
+      return `Las unidades sueltas deben ser menos de ${upc}: con ${upc} se completa ${singular === 'caja' ? 'una' : 'un'} ${singular}.`
     }
     if (modo === 'PALETIZADO' && tipoPaleta === 'PUCHO' && nEmpaques >= porPaleta) {
-      return `Un pucho tiene menos de ${porPaleta} ${nombreEmpaque(tipo)}; con esa cantidad es una paleta completa.`
+      return `Un pucho tiene menos de ${porPaleta} ${plural}; con esa cantidad es una paleta completa.`
     }
     return null
   }
@@ -114,10 +120,7 @@ export function StockEntryAdjustModal({
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     const msg = validar()
-    if (msg) {
-      setError(msg)
-      return
-    }
+    if (msg) return setError(msg)
     setSaving(true)
     setError(null)
     try {
@@ -130,7 +133,7 @@ export function StockEntryAdjustModal({
           p_motivo: motivo
         })
         if (rpcErr) throw rpcErr
-        onSaved(`Conteo de ${producto!.sku} guardado: ${formatoNumero(Number(data?.stock_nuevo) || 0)} unidades.`)
+        onSaved(`Guardaste el conteo de ${producto!.sku}: ${formatoNumero(Number(data?.stock_nuevo) || 0)} unidades.`)
       } else {
         const datos =
           modo === 'SERIALIZADO'
@@ -145,188 +148,217 @@ export function StockEntryAdjustModal({
           p_motivo: motivo
         })
         if (rpcErr) throw rpcErr
-        onSaved(`Ingreso registrado en ${warehouseName ?? 'la sede'}: ${data?.detalle ?? ''} (+${formatoNumero(Number(data?.unidades) || 0)} u).`)
+        onSaved(
+          `Registraste el ingreso en ${warehouseName ?? 'el almacén'}: ${data?.detalle ?? ''} (+${formatoNumero(Number(data?.unidades) || 0)} u).`
+        )
       }
       onClose()
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : (err as { message?: string })?.message ?? 'No se pudo guardar.')
+      setError(err instanceof Error ? err.message : ((err as { message?: string })?.message ?? 'No se pudo guardar.'))
     } finally {
       setSaving(false)
     }
   }
 
-  if (!isOpen) return null
+  const sugerirTag = async () => {
+    if (!warehouseId) return
+    setSugiriendo(true)
+    try {
+      setUidTag(await locationService.suggestNextRfidTag(warehouseId, warehousePrefix))
+    } finally {
+      setSugiriendo(false)
+    }
+  }
 
-  const singular = nombreEmpaque(tipo, 1)
-  const plural = nombreEmpaque(tipo, 2)
+  const cambiarProducto = (id: string) => {
+    setProductId(id)
+    setError(null)
+    const c = cantidadesDe(id)
+    setEmpaques(c.empaques)
+    setSueltas(c.sueltas)
+  }
+
+  const regla =
+    modo === 'SERIALIZADO'
+      ? 'Se registra 1 equipo por número de serie, sin tag RFID.'
+      : !producto?.tiene_regla
+        ? 'Falta la regla de empaque de este producto.'
+        : modo === 'PICKING_CAJA'
+          ? `1 ${singular} = ${formatoNumero(upc)} u. Se controla por ${singular}, sin paletas ni tag.`
+          : `1 ${singular} = ${formatoNumero(upc)} u y 1 paleta = ${porPaleta} ${plural} (${formatoNumero(porPaleta * upc)} u).`
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-window" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="stock-modal-title">
-        <div className="modal-header">
-          <div>
-            <h3 id="stock-modal-title">{mode === 'conteo' ? 'Ajustar conteo por caja' : 'Ingresar stock'}</h3>
-            <p className="muted" style={{ margin: '4px 0 0', fontSize: '14px' }}>
-              Almacén: <strong>{warehouseName ?? '—'}</strong>
-            </p>
+      <div
+        className="modal-window pf-window loc-modal st-modal"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="stock-modal-title"
+      >
+        <header className="pf-head">
+          <div className="pf-head-main">
+            <h2 id="stock-modal-title" className="pf-title">
+              {mode === 'conteo' ? 'Ajustar conteo por caja' : 'Ingresar stock'}
+            </h2>
+            <p className="loc-modal-sub">Almacén {warehouseName ?? 'sin elegir'}</p>
           </div>
-          <button className="modal-close-btn" type="button" onClick={onClose} aria-label="Cerrar">
-            ✕
+          <button type="button" className="button secondary button-sm" onClick={onClose}>
+            Cerrar
           </button>
-        </div>
+        </header>
 
-        <form className="product-form" onSubmit={handleSubmit}>
+        <form className="mc-form pf-section" onSubmit={handleSubmit} noValidate>
           <label>
             Producto
-            <select value={productId} onChange={(e) => {
-              setProductId(e.target.value)
-              setError(null)
-              if (mode === 'conteo') {
-                const inv = inventory.find((i) => String(i.id_producto) === e.target.value)
-                setEmpaques(String(inv?.cajas_cerradas ?? 0))
-                setSueltas(String(inv?.unidades_caja_abierta ?? 0))
-              }
-            }} required>
+            <select className="mp-select" value={productId} onChange={(e) => cambiarProducto(e.target.value)}>
+              {productosElegibles.length === 0 && <option value="">No hay productos que se controlen por caja</option>}
               {productosElegibles.map((p) => (
                 <option key={p.id_producto} value={String(p.id_producto)}>
-                  {p.sku} — {p.nombre} ({MODO_INFO[normalizarModo(p.modo_manejo)].label})
+                  {p.sku}, {p.nombre} ({MODO_INFO[normalizarModo(p.modo_manejo)].label.toLowerCase()})
                 </option>
               ))}
             </select>
+            {producto && (
+              <span className={producto.tiene_regla || modo === 'SERIALIZADO' ? 'us-help' : 'us-help is-warning'}>
+                <strong>{MODO_INFO[modo].label}.</strong> {regla}
+              </span>
+            )}
           </label>
 
-          {producto && (
-            <p className="muted" style={{ margin: '8px 0 0', fontSize: '13px' }}>
-              <span className="modo-pill">{MODO_INFO[modo].label}</span>{' '}
-              {modo === 'SERIALIZADO'
-                ? 'Se registra 1 equipo por número de serie, sin tag RFID.'
-                : modo === 'PICKING_CAJA'
-                  ? `1 ${singular} = ${upc} u. Sin paletas ni tag RFID.`
-                  : `1 ${singular} = ${upc} u · 1 paleta = ${porPaleta} ${plural} = ${formatoNumero(porPaleta * upc)} u.`}
-            </p>
-          )}
-
-          {/* ---------------- Paletizado ---------------- */}
+          {/* Paletizado */}
           {mode === 'ingreso' && modo === 'PALETIZADO' && (
-            <fieldset style={{ marginTop: '14px' }}>
-              <legend>Paleta con tag RFID</legend>
-              <div className="number-grid">
-                <label>
-                  Tipo
-                  <select value={tipoPaleta} onChange={(e) => setTipoPaleta(e.target.value as 'COMPLETO' | 'PUCHO')}>
-                    <option value="COMPLETO">Paleta completa (cerrada)</option>
-                    <option value="PUCHO">Pucho (paleta incompleta)</option>
-                  </select>
-                </label>
-                <label>
-                  Código del tag RFID
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    <input value={uidTag} onChange={(e) => setUidTag(e.target.value.toUpperCase())} placeholder={`${warehousePrefix ?? 'TAG'}00001`} required />
-                    <button
-                      type="button"
-                      className="btn-detail"
-                      onClick={async () => {
-                        if (warehouseId) setUidTag(await locationService.suggestNextRfidTag(warehouseId, warehousePrefix))
-                      }}
-                    >
-                      Sugerir
-                    </button>
-                  </div>
-                </label>
-                {tipoPaleta === 'PUCHO' && (
-                  <>
-                    <label>
-                      {capitalizar(plural)} {concordar(tipo, 2, 'cerrad')}
-                      <input type="number" min="0" step="1" value={empaques} onChange={(e) => setEmpaques(e.target.value)} />
-                    </label>
-                    <label>
-                      Unidades sueltas (1 {singular} {concordar(tipo, 1, 'abiert')})
-                      <input type="number" min="0" max={upc - 1} step="1" value={sueltas} onChange={(e) => setSueltas(e.target.value)} />
-                    </label>
-                  </>
-                )}
-              </div>
+            <>
+              <fieldset className="mc-modes st-two">
+                <legend>Qué llega</legend>
+                {(
+                  [
+                    ['COMPLETO', 'Paleta completa', `${porPaleta} ${plural} ${cerradas}, ${formatoNumero(porPaleta * upc)} u`],
+                    ['PUCHO', 'Pucho', `Menos de ${porPaleta} ${plural}; máximo 1 pucho por producto`]
+                  ] as const
+                ).map(([valor, titulo, texto]) => (
+                  <label key={valor} className={`mc-mode${tipoPaleta === valor ? ' is-selected' : ''}`}>
+                    <input type="radio" name="st-tipo" checked={tipoPaleta === valor} onChange={() => setTipoPaleta(valor)} />
+                    <span className="mc-mode-title">{titulo}</span>
+                    <span className="mc-mode-text">{texto}</span>
+                  </label>
+                ))}
+              </fieldset>
+              <label>
+                Código del tag RFID
+                <span className="us-password">
+                  <input
+                    value={uidTag}
+                    onChange={(e) => setUidTag(e.target.value.toUpperCase())}
+                    placeholder={`${warehousePrefix ?? 'TAG'}00001`}
+                  />
+                  <button type="button" className="btn-detail" onClick={() => void sugerirTag()} disabled={sugiriendo}>
+                    {sugiriendo ? 'Buscando…' : 'Sugerir el siguiente'}
+                  </button>
+                </span>
+              </label>
               {tipoPaleta === 'PUCHO' && (
-                <p className="muted" style={{ margin: '8px 0 0', fontSize: '13px' }}>
-                  Solo puede haber 1 pucho por producto en el almacén, con como máximo 1 {singular} {concordar(tipo, 1, 'abiert')}.
-                </p>
+                <div className="ct-row">
+                  <label>
+                    {capitalizar(plural)} {cerradas}
+                    <input type="number" min="0" step="1" value={empaques} onChange={(e) => setEmpaques(e.target.value)} />
+                  </label>
+                  <label>
+                    Unidades sueltas
+                    <input type="number" min="0" max={upc - 1} step="1" value={sueltas} onChange={(e) => setSueltas(e.target.value)} />
+                    <span className="us-help">
+                      En 1 {singular} {abierta}, menos de {upc}.
+                    </span>
+                  </label>
+                </div>
               )}
-            </fieldset>
+            </>
           )}
 
-          {/* ---------------- Por caja (ingreso o conteo) ---------------- */}
+          {/* Por caja: ingreso o conteo */}
           {modo === 'PICKING_CAJA' && (
-            <fieldset style={{ marginTop: '14px' }}>
-              <legend>{mode === 'conteo' ? 'Conteo físico actual' : 'Cajas a ingresar'}</legend>
+            <>
               {mode === 'conteo' && actual && (
-                <p className="muted" style={{ margin: '0 0 10px', fontSize: '13px' }}>
-                  Registrado hoy: {actual.cajas_cerradas ?? 0} {plural} {concordar(tipo, 2, 'cerrad')} + {actual.unidades_caja_abierta ?? 0} u en 1 {singular} {concordar(tipo, 1, 'abiert')} ({formatoNumero(Number(actual.stock_real) || 0)} u).
+                <p className="pf-note">
+                  Registrado: {actual.cajas_cerradas ?? 0} {plural} {cerradas} y {actual.unidades_caja_abierta ?? 0} u en 1 {singular}{' '}
+                  {abierta}, en total {formatoNumero(stockActual)} u. Escribe lo que cuentas ahora.
                 </p>
               )}
-              <div className="number-grid">
+              <div className="ct-row">
                 <label>
-                  {capitalizar(plural)} {concordar(tipo, 2, 'cerrad')}
+                  {capitalizar(plural)} {cerradas}
                   <input type="number" min="0" step="1" value={empaques} onChange={(e) => setEmpaques(e.target.value)} />
                 </label>
                 <label>
-                  Unidades en {singular} {concordar(tipo, 1, 'abiert')}
+                  Unidades en {singular === 'caja' ? 'la' : 'el'} {singular} {abierta}
                   <input type="number" min="0" max={upc - 1} step="1" value={sueltas} onChange={(e) => setSueltas(e.target.value)} />
+                  <span className="us-help">Menos de {upc}.</span>
                 </label>
               </div>
               {mode === 'ingreso' && (
-                <p className="muted" style={{ margin: '8px 0 0', fontSize: '13px' }}>
-                  Si las unidades sueltas completan {concordar(tipo, 1, 'l').replace(/^lo$/, 'el')} {singular} {concordar(tipo, 1, 'abiert')} que ya existe, se cuenta como {singular} {concordar(tipo, 1, 'cerrad')}.
+                <p className="us-help">
+                  Si las sueltas completan {singular === 'caja' ? 'la' : 'el'} {singular} {abierta} que ya existe, se cuenta como{' '}
+                  {singular} {concordar(tipo, 1, 'cerrad')}.
                 </p>
               )}
-            </fieldset>
+            </>
           )}
 
-          {/* ---------------- Serializado ---------------- */}
+          {/* Serializado */}
           {mode === 'ingreso' && modo === 'SERIALIZADO' && (
-            <fieldset style={{ marginTop: '14px' }}>
-              <legend>Equipo</legend>
-              <div className="number-grid">
-                <label>
-                  Número de serie de fábrica
-                  <input value={numeroSerie} onChange={(e) => setNumeroSerie(e.target.value)} placeholder="Ej. SN-GEN-2026-0042" required />
-                </label>
-                <label>
-                  Estado inicial
-                  <select value={estadoSerie} onChange={(e) => setEstadoSerie(e.target.value as 'DISPONIBLE' | 'EN_MANTENIMIENTO')}>
-                    <option value="DISPONIBLE">Disponible</option>
-                    <option value="EN_MANTENIMIENTO">En mantenimiento</option>
-                  </select>
-                </label>
-              </div>
-            </fieldset>
-          )}
-
-          <label style={{ marginTop: '14px' }}>
-            Motivo
-            <input value={motivo} onChange={(e) => setMotivo(e.target.value)} placeholder="Ej. Ingreso por importación IMP-2026-004" />
-          </label>
-
-          {producto && (
-            <div className="empaque-jerarquia" style={{ marginTop: '14px' }}>
-              <div className="empaque-total">
-                <span>{mode === 'conteo' ? 'Stock resultante' : 'Unidades a ingresar'}</span>
-                <strong>{formatoNumero(unidades)} u</strong>
-              </div>
+            <div className="ct-row">
+              <label>
+                Número de serie de fábrica
+                <input value={numeroSerie} onChange={(e) => setNumeroSerie(e.target.value)} placeholder="SN-GEN-2026-0042" />
+              </label>
+              <label>
+                Estado al ingresar
+                <select
+                  className="mp-select"
+                  value={estadoSerie}
+                  onChange={(e) => setEstadoSerie(e.target.value as 'DISPONIBLE' | 'EN_MANTENIMIENTO')}
+                >
+                  <option value="DISPONIBLE">Disponible</option>
+                  <option value="EN_MANTENIMIENTO">En mantenimiento</option>
+                </select>
+              </label>
             </div>
           )}
 
+          <label>
+            Motivo
+            <input value={motivo} onChange={(e) => setMotivo(e.target.value)} placeholder="Ingreso por importación IMP-2026-004" />
+          </label>
+
+          {producto && (
+            <dl className="st-result">
+              <div>
+                <dt>{mode === 'conteo' ? 'Stock después del conteo' : 'Unidades que ingresan'}</dt>
+                <dd>{formatoNumero(unidades)} u</dd>
+              </div>
+              {mode === 'conteo' && (
+                <div>
+                  <dt>Diferencia con lo registrado</dt>
+                  <dd className={diferencia < 0 ? 'is-down' : diferencia > 0 ? 'is-up' : undefined}>
+                    {diferencia === 0 ? 'Sin cambios' : `${diferencia > 0 ? '+' : '−'}${formatoNumero(Math.abs(diferencia))} u`}
+                  </dd>
+                </div>
+              )}
+            </dl>
+          )}
+
           {error && (
-            <p className="error notice" role="alert" style={{ marginTop: '14px' }}>
+            <p className="mi-alert is-danger" role="alert">
               {error}
             </p>
           )}
 
-          <div style={{ display: 'flex', gap: '10px', marginTop: '18px' }}>
-            <button className="button" style={{ margin: 0 }} disabled={saving || !producto}>
-              {saving ? 'Guardando…' : mode === 'conteo' ? 'Guardar conteo' : 'Registrar ingreso'}
-            </button>
-            <button className="button secondary" type="button" style={{ margin: 0 }} onClick={onClose}>
+          <div className="mc-form-actions">
+            <button type="button" className="button secondary" onClick={onClose} disabled={saving}>
               Cancelar
+            </button>
+            <button type="submit" className="button" disabled={saving || !producto}>
+              {saving ? 'Guardando…' : mode === 'conteo' ? 'Guardar conteo' : 'Registrar ingreso'}
             </button>
           </div>
         </form>

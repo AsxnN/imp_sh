@@ -1,4 +1,5 @@
 import type React from 'react'
+import { useEscape } from '../../../lib/useEscape'
 
 interface AddProductModalProps {
   isOpen: boolean
@@ -11,8 +12,12 @@ interface AddProductModalProps {
   onAdd: (e: React.FormEvent) => Promise<void> | void
 }
 
-export function AddProductModal({
-  isOpen,
+export function AddProductModal(props: AddProductModalProps) {
+  if (!props.isOpen) return null
+  return <AddProductForm {...props} />
+}
+
+function AddProductForm({
   onClose,
   newProductName,
   setNewProductName,
@@ -21,121 +26,57 @@ export function AddProductModal({
   isAdding,
   onAdd
 }: AddProductModalProps) {
-  if (!isOpen) return null
+  useEscape(() => !isAdding && onClose())
 
   return (
-    <div className="modal-backdrop">
-      <div className="modal-card" style={{ maxWidth: '440px' }}>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '16px'
-          }}
-        >
-          <h2
-            style={{
-              margin: 0,
-              fontSize: '18px',
-              fontWeight: 600,
-              color: 'var(--color-text-primary)'
-            }}
-          >
-            Agregar producto a la proyección
-          </h2>
-          <button
-            type="button"
-            className="modal-close-btn"
-            onClick={onClose}
-            aria-label="Cerrar modal"
-          >
-            ✕
+    <div className="modal-overlay" onClick={() => !isAdding && onClose()}>
+      <div
+        className="modal-window pf-window loc-modal pm-modal"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-prod-title"
+      >
+        <header className="pf-head">
+          <div className="pf-head-main">
+            <h2 id="add-prod-title" className="pf-title">
+              Agregar producto a la proyección
+            </h2>
+            <p className="loc-modal-sub">Aparece como una fila nueva de la matriz, con sus meses en 0.</p>
+          </div>
+          <button type="button" className="button secondary button-sm" onClick={onClose} disabled={isAdding}>
+            Cerrar
           </button>
-        </div>
+        </header>
 
-        <form
-          onSubmit={(e) => void onAdd(e)}
-          style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}
-        >
-          <div>
-            <label
-              style={{
-                display: 'block',
-                fontSize: '13px',
-                fontWeight: 600,
-                color: 'var(--color-text-primary)',
-                marginBottom: '4px'
-              }}
-            >
-              Nombre del producto o suministro *
-            </label>
+        <form className="mc-form pf-section" onSubmit={(e) => void onAdd(e)}>
+          <label>
+            Nombre del producto o suministro
             <input
-              type="text"
               required
-              placeholder="Ej. CINTA DE EMBALAJE 3 PULGADAS"
               value={newProductName}
               onChange={(e) => setNewProductName(e.target.value)}
-              style={{
-                width: '100%',
-                padding: '8px 12px',
-                border: '1px solid var(--color-border)',
-                borderRadius: '6px',
-                background: 'var(--color-surface)',
-                color: 'var(--color-text-primary)',
-                fontFamily: 'var(--font-body)',
-                fontSize: '14px'
-              }}
+              placeholder="Cinta de embalaje 3 pulgadas"
+              autoFocus
             />
-          </div>
-
-          <div>
-            <label
-              style={{
-                display: 'block',
-                fontSize: '13px',
-                fontWeight: 600,
-                color: 'var(--color-text-primary)',
-                marginBottom: '4px'
-              }}
-            >
-              Stock inicial disponible
-            </label>
+          </label>
+          <label>
+            Stock disponible hoy
             <input
               type="number"
               min="0"
+              step="1"
               value={newProductStock}
-              onChange={(e) => setNewProductStock(Number(e.target.value))}
-              style={{
-                width: '100%',
-                padding: '8px 12px',
-                border: '1px solid var(--color-border)',
-                borderRadius: '6px',
-                background: 'var(--color-surface)',
-                color: 'var(--color-text-primary)',
-                fontFamily: 'var(--font-body)',
-                fontSize: '14px'
-              }}
+              onChange={(e) => setNewProductStock(Math.max(0, Number(e.target.value) || 0))}
             />
-          </div>
-
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'flex-end',
-              gap: '10px',
-              marginTop: '8px'
-            }}
-          >
-            <button
-              type="button"
-              className="button secondary"
-              onClick={onClose}
-            >
+            <span className="us-help">Las unidades que ya hay en almacén para este producto.</span>
+          </label>
+          <div className="mc-form-actions">
+            <button type="button" className="button secondary" onClick={onClose} disabled={isAdding}>
               Cancelar
             </button>
-            <button type="submit" className="button primary" disabled={isAdding}>
-              {isAdding ? 'Guardando...' : 'Agregar producto'}
+            <button type="submit" className="button" disabled={isAdding || !newProductName.trim()}>
+              {isAdding ? 'Agregando…' : 'Agregar producto'}
             </button>
           </div>
         </form>

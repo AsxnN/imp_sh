@@ -50,7 +50,7 @@ export function ThemeToggle({ className, showLabel = true }: { className?: strin
         </svg>
       )}
       {showLabel && (
-        <span className="theme-toggle-label">{isDark ? 'Modo Claro' : 'Modo Oscuro'}</span>
+        <span className="theme-toggle-label">{isDark ? 'Modo claro' : 'Modo oscuro'}</span>
       )}
     </button>
   )

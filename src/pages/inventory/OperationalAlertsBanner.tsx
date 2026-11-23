@@ -1,70 +1,56 @@
+import { useState } from 'react'
 import type { SystemAlert } from './types'
 
 type Props = {
   alerts: SystemAlert[]
-  onResolveAlert: (idAlerta: number) => void
+  onResolveAlert: (idAlerta: number) => void | Promise<void>
 }
 
+/** Tipo técnico de la alerta en sentence case: PUCHO_COMPLETADO → "Pucho completado". */
+function tipoLegible(tipo: string) {
+  const t = tipo.replace(/_/g, ' ').toLowerCase().trim()
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : 'Alerta'
+}
+
+const fecha = (iso: string) =>
+  new Date(iso).toLocaleString('es-PE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+
 export function OperationalAlertsBanner({ alerts, onResolveAlert }: Props) {
+  const [resolving, setResolving] = useState<number | null>(null)
   if (alerts.length === 0) return null
 
   return (
-    <div
-      style={{
-        margin: '16px 0',
-        padding: '14px 18px',
-        background: 'var(--color-surface)',
-        border: '1px solid var(--color-warning)',
-        borderRadius: '8px'
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
-        <div>
-          <strong style={{ color: 'var(--color-warning)', fontSize: '13.5px' }}>
-            Atención operativa pendiente ({alerts.length})
-          </strong>
-          <span style={{ fontSize: '12.5px', color: 'var(--color-text-secondary)', marginLeft: '8px' }}>
-            Requieren verificación en piso de almacén
-          </span>
-        </div>
-      </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-        {alerts.map((alt) => (
-          <div
-            key={alt.id_alerta}
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              background: 'var(--color-canvas)',
-              padding: '9px 12px',
-              borderRadius: '6px',
-              border: '1px solid var(--color-border)'
-            }}
-          >
-            <div>
-              <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-text-primary)' }}>
-                [{alt.tipo}] {alt.mensaje}
-              </div>
-              <div style={{ fontSize: '11.5px', color: 'var(--color-text-secondary)', marginTop: '1px' }}>
-                Registrada el {new Date(alt.created_at).toLocaleString()}
-              </div>
+    <section className="inv-alerts" aria-labelledby="inv-alerts-title">
+      <h2 id="inv-alerts-title" className="inv-alerts-title">
+        Por verificar en el almacén
+        <span className="tab-count">{alerts.length}</span>
+      </h2>
+      <ul className="inv-alerts-list">
+        {alerts.map((a) => (
+          <li key={a.id_alerta} className="inv-alert">
+            <div className="inv-alert-body">
+              <span className="inv-alert-type">{tipoLegible(a.tipo)}</span>
+              <span className="inv-alert-text">{a.mensaje}</span>
+              <span className="inv-alert-date">{fecha(a.created_at)}</span>
             </div>
             <button
               type="button"
               className="btn-detail"
-              style={{
-                color: 'var(--color-brand)',
-                fontSize: '12px',
-                padding: '4px 10px'
+              disabled={resolving === a.id_alerta}
+              onClick={async () => {
+                setResolving(a.id_alerta)
+                try {
+                  await onResolveAlert(a.id_alerta)
+                } finally {
+                  setResolving(null)
+                }
               }}
-              onClick={() => onResolveAlert(alt.id_alerta)}
             >
-              Marcar verificada
+              {resolving === a.id_alerta ? 'Guardando…' : 'Marcar verificada'}
             </button>
-          </div>
+          </li>
         ))}
-      </div>
-    </div>
+      </ul>
+    </section>
   )
 }

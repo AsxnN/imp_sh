@@ -1,30 +1,8 @@
 import type React from 'react'
-import {
-  projectionFormulaEngine,
-  type FormulaEvaluationContext
-} from '../../../services/projectionFormulaEngine'
-import type {
-  CalculatedProjectionRow,
-  ColumnDisplayFormat,
-  ProjectionTemplate
-} from '../../../types/projections'
-
-const formatCustomColumnValue = (val: number, formato?: ColumnDisplayFormat): string => {
-  if (typeof val !== 'number' || isNaN(val)) return '0'
-  switch (formato) {
-    case 'decimal':
-      return val.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-    case 'moneda_pen':
-      return `S/ ${Math.round(val).toLocaleString('es-PE')}`
-    case 'moneda_usd':
-      return `$ ${Math.round(val).toLocaleString('es-PE')}`
-    case 'porcentaje':
-      return `${(val * 100).toFixed(1)}%`
-    case 'entero':
-    default:
-      return Math.round(val).toLocaleString('es-PE')
-  }
-}
+import { useEscape } from '../../../lib/useEscape'
+import { projectionFormulaEngine, type FormulaEvaluationContext } from '../../../services/projectionFormulaEngine'
+import type { CalculatedProjectionRow, ColumnDisplayFormat, ProjectionTemplate } from '../../../types/projections'
+import { FORMATOS, FormulaInput, PresetList, SimulationTable, TokenPicker, formatearValor } from './FormulaParts'
 
 interface AddCustomColumnModalProps {
   isOpen: boolean
@@ -45,8 +23,57 @@ interface AddCustomColumnModalProps {
   onSubmit: (e: React.FormEvent) => Promise<void> | void
 }
 
-export function AddCustomColumnModal({
-  isOpen,
+const MODELOS = [
+  {
+    id: 'costo',
+    label: 'Costo estimado de la compra',
+    formula: 'COMPRA_SUGERIDA * 25',
+    description: 'La compra sugerida por un costo unitario (aquí S/ 25; cámbialo).'
+  },
+  {
+    id: 'cajas50',
+    label: 'Compra en bultos de 50',
+    formula: 'CEIL(COMPRA_SUGERIDA / 50)',
+    description: 'Cuántos bultos de 50 unidades hacen falta, redondeando hacia arriba.'
+  },
+  {
+    id: 'total',
+    label: 'Stock al llegar la compra',
+    formula: 'STOCK_REAL + COMPRA_SUGERIDA',
+    description: 'Lo que habría en almacén cuando llegue el pedido.'
+  },
+  {
+    id: 'cobertura',
+    label: 'Meses de cobertura con la compra',
+    formula: '(STOCK_REAL + COMPRA_SUGERIDA) / (PROM_MEN > 0 ? PROM_MEN : 1)',
+    description: 'Cuántos meses alcanza el stock más la compra.'
+  },
+  {
+    id: 'deficit',
+    label: 'Falta para el stock mínimo final',
+    formula: 'MAX(0, STOCK_MIN_F - STOCK_REAL)',
+    description: 'Unidades que faltan para llegar al mínimo final, sin redondear.'
+  }
+]
+
+const VARIABLES = [
+  { token: 'PROM_MEN', label: 'Promedio mensual' },
+  { token: 'STOCK_REAL', label: 'Stock real' },
+  { token: 'LEAD_TIME', label: 'Lead time' },
+  { token: 'STOCK_MIN', label: 'Stock mínimo' },
+  { token: 'SEG', label: 'Seguridad' },
+  { token: 'STOCK_MIN_F', label: 'Stock mínimo final' },
+  { token: 'STOCK_REDONDEADO', label: 'Stock redondeado' },
+  { token: 'COMPRA_SUGERIDA', label: 'Compra sugerida' },
+  { token: 'MESES_DURACION', label: 'Meses de duración' }
+]
+
+export function AddCustomColumnModal(props: AddCustomColumnModalProps) {
+  if (!props.isOpen || !props.activeTemplate) return null
+  return <AddColumnForm {...props} />
+}
+
+function AddColumnForm({
   onClose,
   activeTemplate,
   newColName,
@@ -63,485 +90,120 @@ export function AddCustomColumnModal({
   isAddingColumn,
   onSubmit
 }: AddCustomColumnModalProps) {
-  if (!isOpen || !activeTemplate) return null
+  useEscape(() => !isAddingColumn && onClose())
+
+  const variables = [
+    ...VARIABLES,
+    ...(activeTemplate.columnas_personalizadas || []).map((c) => ({
+      token: (c.codigo_variable || c.id).toUpperCase(),
+      label: c.nombre
+    }))
+  ]
+
+  const filas = simulationSampleRows.map((s) => {
+    const ctx: FormulaEvaluationContext = {
+      PROM_MEN: s.promedio_final,
+      STOCK_REAL: s.stock_real,
+      LEAD_TIME: activeTemplate.lead_time_meses || 3,
+      STOCK_MIN: s.stock_min,
+      SEG: s.seguridad,
+      STOCK_MIN_F: s.stock_min_f,
+      STOCK_REDONDEADO: s.stock_min_redondeado,
+      FACTOR_COMPRA: activeTemplate.factor_compra || 2,
+      SEGURIDAD_PCT: activeTemplate.seguridad_pct || 0.2,
+      DIAS_MES: activeTemplate.dias_por_mes || 30,
+      COMPRA_SUGERIDA: s.compra_sugerida,
+      MESES_DURACION: s.meses_duracion
+    }
+    return {
+      id: s.id_item,
+      nombre: s.nombre_producto,
+      valores: [s.stock_real.toLocaleString('es-PE'), s.compra_sugerida.toLocaleString('es-PE')],
+      resultado: formatearValor(projectionFormulaEngine.evaluateFormula(newColFormula, ctx), newColFormat)
+    }
+  })
 
   return (
-    <div className="modal-backdrop">
-      <div className="modal-card" style={{ maxWidth: '680px' }}>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '14px'
-          }}
-        >
-          <div>
-            <span
-              style={{
-                fontSize: '12px',
-                color: 'var(--color-brand)',
-                fontWeight: 600,
-                textTransform: 'uppercase'
-              }}
-            >
-              Dinámica tipo Excel
-            </span>
-            <h2
-              style={{
-                margin: '2px 0 0 0',
-                fontSize: '20px',
-                fontWeight: 600,
-                color: 'var(--color-text-primary)'
-              }}
-            >
+    <div className="modal-overlay" onClick={() => !isAddingColumn && onClose()}>
+      <div
+        className="modal-window pf-window loc-modal fx-modal"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="add-col-title"
+      >
+        <header className="pf-head">
+          <div className="pf-head-main">
+            <h2 id="add-col-title" className="pf-title">
               Nueva columna calculada
             </h2>
+            <p className="loc-modal-sub">Como una columna de Excel: se calcula sola para cada producto de la matriz.</p>
           </div>
-          <button
-            type="button"
-            className="modal-close-btn"
-            onClick={onClose}
-            aria-label="Cerrar modal"
-          >
-            ✕
+          <button type="button" className="button secondary button-sm" onClick={onClose} disabled={isAddingColumn}>
+            Cerrar
           </button>
-        </div>
+        </header>
 
-        <p style={{ margin: '0 0 16px 0', fontSize: '13px', color: 'var(--color-text-secondary)' }}>
-          Escribe el nombre de la nueva columna y define su ecuación matemática. Al agregarla, la columna
-          se incorporará a la matriz y calculará su valor reactivamente para todos los productos.
-        </p>
-
-        <form
-          onSubmit={(e) => void onSubmit(e)}
-          style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}
-        >
-          {/* Campos: Nombre, Código de variable y Formato */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.9fr 0.9fr', gap: '12px' }}>
-            <div>
-              <label
-                style={{
-                  display: 'block',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  color: 'var(--color-text-primary)',
-                  marginBottom: '4px'
-                }}
-              >
-                Nombre de la columna *
-              </label>
+        <form className="mc-form pf-section" onSubmit={(e) => void onSubmit(e)}>
+          <div className="fx-row3">
+            <label>
+              Nombre de la columna
               <input
-                type="text"
                 required
-                placeholder="Ej. Costo de reposición"
                 value={newColName}
                 onChange={(e) => onColNameChange(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  border: '1px solid var(--color-border)',
-                  borderRadius: '6px',
-                  background: 'var(--color-surface)',
-                  fontSize: '13px'
-                }}
+                placeholder="Costo de reposición"
+                autoFocus
               />
-            </div>
-
-            <div>
-              <label
-                style={{
-                  display: 'block',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  color: 'var(--color-text-primary)',
-                  marginBottom: '4px'
-                }}
-              >
-                Variable (Token) *
-              </label>
+            </label>
+            <label>
+              Nombre para fórmulas
               <input
-                type="text"
+                className="fx-input"
                 required
-                placeholder="Ej. COSTO_TOTAL"
                 value={newColVariable}
-                onChange={(e) => setNewColVariable(e.target.value.toUpperCase())}
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  border: '1px solid var(--color-border)',
-                  borderRadius: '6px',
-                  background: 'var(--color-surface)',
-                  fontFamily: 'monospace',
-                  fontSize: '13px'
-                }}
+                onChange={(e) => setNewColVariable(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_'))}
+                placeholder="COSTO_TOTAL"
+                spellCheck={false}
               />
-            </div>
-
-            <div>
-              <label
-                style={{
-                  display: 'block',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  color: 'var(--color-text-primary)',
-                  marginBottom: '4px'
-                }}
-              >
-                Formato numérico
-              </label>
+              <span className="us-help">Con él, otras columnas pueden usar este valor.</span>
+            </label>
+            <label>
+              Formato
               <select
+                className="mp-select"
                 value={newColFormat}
                 onChange={(e) => setNewColFormat(e.target.value as ColumnDisplayFormat)}
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  border: '1px solid var(--color-border)',
-                  borderRadius: '6px',
-                  background: 'var(--color-surface)',
-                  fontSize: '13px'
-                }}
               >
-                <option value="entero">Entero (ej. 1,000)</option>
-                <option value="decimal">Decimal (ej. 1,000.50)</option>
-                <option value="moneda_pen">Moneda Soles (S/ 1,000)</option>
-                <option value="moneda_usd">Moneda Dólares ($ 1,000)</option>
-                <option value="porcentaje">Porcentaje (15%)</option>
+                {FORMATOS.map(([v, l]) => (
+                  <option key={v} value={v}>
+                    {l}
+                  </option>
+                ))}
               </select>
-            </div>
-          </div>
-
-          {/* Fórmulas recomendadas comunes */}
-          <div>
-            <label
-              style={{
-                display: 'block',
-                fontSize: '13px',
-                fontWeight: 600,
-                color: 'var(--color-text-primary)',
-                marginBottom: '6px'
-              }}
-            >
-              Fórmulas sugeridas de Excel (un clic para cargar):
             </label>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '6px' }}>
-              {[
-                {
-                  label: 'Costo total estimado (Compra × S/ 25.00)',
-                  formula: 'COMPRA_SUGERIDA * 25',
-                  desc: 'Multiplica la compra sugerida por un costo unitario estimado.'
-                },
-                {
-                  label: 'Compra en cajas de 50 unidades (CEIL)',
-                  formula: 'CEIL(COMPRA_SUGERIDA / 50)',
-                  desc: 'Ajusta la compra a múltiplos de cajas o bultos de 50 unidades.'
-                },
-                {
-                  label: 'Stock total proyectado (Stock actual + Compra)',
-                  formula: 'STOCK_REAL + COMPRA_SUGERIDA',
-                  desc: 'Total de existencias proyectadas al llegar el pedido de importación.'
-                },
-                {
-                  label: 'Cobertura ampliada en meses post-llegada',
-                  formula: '(STOCK_REAL + COMPRA_SUGERIDA) / (PROM_MEN > 0 ? PROM_MEN : 1)',
-                  desc: 'Meses de duración total considerando existencias más compra sugerida.'
-                },
-                {
-                  label: 'Déficit directo hacia stock mín final (Sin lote)',
-                  formula: 'MAX(0, STOCK_MIN_F - STOCK_REAL)',
-                  desc: 'Déficit estricto de unidades para alcanzar el stock mínimo final.'
-                }
-              ].map((preset, idx) => (
-                <div
-                  key={idx}
-                  onClick={() => setNewColFormula(preset.formula)}
-                  style={{
-                    padding: '6px 10px',
-                    borderRadius: '6px',
-                    border:
-                      newColFormula.trim() === preset.formula
-                        ? '1px solid var(--color-brand)'
-                        : '1px solid var(--color-border)',
-                    background:
-                      newColFormula.trim() === preset.formula
-                        ? 'var(--color-brand-soft)'
-                        : 'var(--color-surface)',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center'
-                  }}
-                >
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: '12px', color: 'var(--color-text-primary)' }}>
-                      {preset.label}
-                    </div>
-                    <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                      {preset.desc}
-                    </div>
-                  </div>
-                  <code
-                    style={{
-                      fontSize: '11px',
-                      background: '#F1F5F9',
-                      padding: '2px 6px',
-                      borderRadius: '4px',
-                      color: 'var(--color-brand-deep-text)'
-                    }}
-                  >
-                    {preset.formula}
-                  </code>
-                </div>
-              ))}
-            </div>
           </div>
 
-          {/* Botones de variables disponibles */}
-          <div>
-            <label
-              style={{
-                display: 'block',
-                fontSize: '13px',
-                fontWeight: 600,
-                color: 'var(--color-text-primary)',
-                marginBottom: '6px'
-              }}
-            >
-              Insertar datos y columnas (clic para añadir a la ecuación):
-            </label>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-              {[
-                { token: 'PROM_MEN', label: 'Promedio mensual' },
-                { token: 'STOCK_REAL', label: 'Stock real' },
-                { token: 'LEAD_TIME', label: 'Lead time meses' },
-                { token: 'STOCK_MIN', label: 'Stock mín base' },
-                { token: 'SEG', label: 'Seguridad' },
-                { token: 'STOCK_MIN_F', label: 'Stock mín final' },
-                { token: 'STOCK_REDONDEADO', label: 'Stock redondeado' },
-                { token: 'COMPRA_SUGERIDA', label: 'Compra sugerida' },
-                { token: 'MESES_DURACION', label: 'Meses de duración' },
-                ...(activeTemplate.columnas_personalizadas || []).map((c) => ({
-                  token: (c.codigo_variable || c.id).toUpperCase(),
-                  label: c.nombre
-                }))
-              ].map((v) => (
-                <button
-                  key={v.token}
-                  type="button"
-                  onClick={() => onInsertToken(v.token)}
-                  title={`Insertar ${v.label}`}
-                  style={{
-                    padding: '4px 8px',
-                    borderRadius: '4px',
-                    border: '1px solid var(--color-border)',
-                    background: 'var(--color-surface)',
-                    color: 'var(--color-brand)',
-                    fontFamily: 'monospace',
-                    fontSize: '12px',
-                    cursor: 'pointer'
-                  }}
-                >
-                  + {v.token}
-                </button>
-              ))}
-            </div>
-          </div>
+          <PresetList presets={MODELOS} current={newColFormula} onPick={setNewColFormula} />
+          <TokenPicker variables={variables} onInsert={onInsertToken} />
+          <FormulaInput
+            value={newColFormula}
+            onChange={setNewColFormula}
+            validation={formulaValidation}
+            placeholder="COMPRA_SUGERIDA * 25"
+          />
+          <SimulationTable columns={['Stock real', 'Compra']} rows={filas} resultLabel={newColName || 'Nueva columna'} />
 
-          {/* Operadores y funciones */}
-          <div>
-            <label
-              style={{
-                display: 'block',
-                fontSize: '13px',
-                fontWeight: 600,
-                color: 'var(--color-text-primary)',
-                marginBottom: '6px'
-              }}
-            >
-              Operadores y funciones matemáticas:
-            </label>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-              {['+', '-', '*', '/', '(', ')', 'MAX(', 'MIN(', 'ROUND(', 'CEIL(', 'FLOOR('].map((op) => (
-                <button
-                  key={op}
-                  type="button"
-                  onClick={() => onInsertToken(op)}
-                  style={{
-                    padding: '4px 10px',
-                    borderRadius: '4px',
-                    border: '1px solid var(--color-border)',
-                    background: '#F8FAFC',
-                    color: 'var(--color-text-primary)',
-                    fontFamily: 'monospace',
-                    fontSize: '13px',
-                    fontWeight: 600,
-                    cursor: 'pointer'
-                  }}
-                >
-                  {op}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Editor de la fórmula */}
-          <div>
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                marginBottom: '4px'
-              }}
-            >
-              <label
-                style={{
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  color: 'var(--color-text-primary)'
-                }}
-              >
-                Ecuación matemática (Fórmula Excel):
-              </label>
-              <span
-                style={{
-                  fontSize: '12px',
-                  color: formulaValidation.valid
-                    ? 'var(--color-success)'
-                    : 'var(--color-danger)',
-                  fontWeight: 600
-                }}
-              >
-                {formulaValidation.valid
-                  ? 'Sintaxis válida'
-                  : `Error: ${formulaValidation.error}`}
-              </span>
-            </div>
-            <input
-              type="text"
-              required
-              value={newColFormula}
-              onChange={(e) => setNewColFormula(e.target.value)}
-              placeholder="Ej. COMPRA_SUGERIDA * 25"
-              style={{
-                width: '100%',
-                padding: '10px 14px',
-                fontFamily: 'monospace',
-                fontSize: '14px',
-                borderRadius: '6px',
-                border: formulaValidation.valid
-                  ? '1px solid var(--color-brand)'
-                  : '1px solid var(--color-danger)',
-                background: 'var(--color-surface)',
-                color: 'var(--color-text-primary)'
-              }}
-            />
-          </div>
-
-          {/* Previsualización en vivo por producto */}
-          <div>
-            <label
-              style={{
-                display: 'block',
-                fontSize: '13px',
-                fontWeight: 600,
-                color: 'var(--color-text-primary)',
-                marginBottom: '6px'
-              }}
-            >
-              Simulación en tiempo real (muestra de productos):
-            </label>
-            <div
-              style={{
-                border: '1px solid var(--color-border)',
-                borderRadius: '6px',
-                background: 'var(--color-canvas)',
-                overflow: 'hidden'
-              }}
-            >
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-                <thead>
-                  <tr style={{ background: '#EAEFF2', borderBottom: '1px solid var(--color-border)' }}>
-                    <th style={{ padding: '6px 10px', textAlign: 'left' }}>Producto</th>
-                    <th style={{ padding: '6px 10px', textAlign: 'right' }}>Stock real</th>
-                    <th style={{ padding: '6px 10px', textAlign: 'right' }}>Compra</th>
-                    <th
-                      style={{
-                        padding: '6px 10px',
-                        textAlign: 'right',
-                        fontWeight: 700,
-                        color: 'var(--color-brand)'
-                      }}
-                    >
-                      Resultado {newColName || 'Nueva columna'}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {simulationSampleRows.map((sample) => {
-                    const sampleCtx: FormulaEvaluationContext = {
-                      PROM_MEN: sample.promedio_final,
-                      STOCK_REAL: sample.stock_real,
-                      LEAD_TIME: activeTemplate.lead_time_meses || 3,
-                      STOCK_MIN: sample.stock_min,
-                      SEG: sample.seguridad,
-                      STOCK_MIN_F: sample.stock_min_f,
-                      STOCK_REDONDEADO: sample.stock_min_redondeado,
-                      FACTOR_COMPRA: activeTemplate.factor_compra || 2,
-                      SEGURIDAD_PCT: activeTemplate.seguridad_pct || 0.2,
-                      DIAS_MES: activeTemplate.dias_por_mes || 30,
-                      COMPRA_SUGERIDA: sample.compra_sugerida,
-                      MESES_DURACION: sample.meses_duracion
-                    }
-                    const simVal = projectionFormulaEngine.evaluateFormula(
-                      newColFormula,
-                      sampleCtx
-                    )
-                    return (
-                      <tr key={sample.id_item} style={{ borderBottom: '1px solid #E2E8F0' }}>
-                        <td style={{ padding: '6px 10px', fontWeight: 500 }}>
-                          {sample.nombre_producto}
-                        </td>
-                        <td style={{ padding: '6px 10px', textAlign: 'right' }}>
-                          {sample.stock_real.toLocaleString('es-PE')}
-                        </td>
-                        <td style={{ padding: '6px 10px', textAlign: 'right' }}>
-                          {sample.compra_sugerida.toLocaleString('es-PE')}
-                        </td>
-                        <td
-                          style={{
-                            padding: '6px 10px',
-                            textAlign: 'right',
-                            fontWeight: 700,
-                            color: 'var(--color-brand-deep-text)',
-                            background: 'var(--color-brand-soft)'
-                          }}
-                        >
-                          {formatCustomColumnValue(simVal, newColFormat)}
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Acciones */}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
-            <button
-              type="button"
-              className="button secondary"
-              onClick={onClose}
-            >
+          <div className="mc-form-actions">
+            <button type="button" className="button secondary" onClick={onClose} disabled={isAddingColumn}>
               Cancelar
             </button>
             <button
               type="submit"
-              className="button primary"
-              disabled={!formulaValidation.valid || isAddingColumn || !newColName.trim()}
+              className="button"
+              disabled={!formulaValidation.valid || isAddingColumn || !newColName.trim() || !newColVariable.trim()}
             >
-              {isAddingColumn ? 'Guardando columna...' : 'Crear columna y calcular'}
+              {isAddingColumn ? 'Creando…' : 'Crear columna'}
             </button>
           </div>
         </form>

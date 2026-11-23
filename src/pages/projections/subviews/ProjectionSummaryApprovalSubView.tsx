@@ -3,6 +3,7 @@ import * as XLSX from 'xlsx'
 import type { ProjectionOrder, CalculatedProjectionRow } from '../../../types/projections'
 import { packingListService } from '../../../services/packingListService'
 import { projectionService } from '../../../services/projectionService'
+import { OcErpEvidenceForm, OcErpEvidenceView, type OcErpDraft } from '../components/OcErpEvidence'
 
 export type DecisionState = 'PENDIENTE' | 'CAMBIANDO' | 'APROBADO_100' | 'APROBADO_RECALCULO'
 
@@ -42,7 +43,7 @@ interface ProjectionSummaryApprovalSubViewProps {
   order: ProjectionOrder
   calculatedRows: CalculatedProjectionRow[]
   onBack: () => void
-  onConfirmApproval: (approvedRows: ApprovedItemRow[]) => Promise<void>
+  onConfirmApproval: (approvedRows: ApprovedItemRow[], ocErp: OcErpDraft) => Promise<void>
   isEmitting?: boolean
   readOnly?: boolean
 }
@@ -97,6 +98,10 @@ export function ProjectionSummaryApprovalSubView({
   const [saveStatusMsg, setSaveStatusMsg] = useState<string | null>(null)
 
   const isOrderEmitted = readOnly || order.estado === 'TRANSITO' || order.estado === 'RECIBIDA'
+
+  // Respaldo del ERP: obligatorio para aprobar (la base lo exige con trg_validar_aprobacion_orden)
+  const [ocErp, setOcErp] = useState<OcErpDraft>({ numero: '', file: null })
+  const ocErpLista = ocErp.numero.trim().length > 0 && ocErp.file !== null && ocErp.file.size <= 10 * 1024 * 1024
 
   // Cargar reglas de empaque reales del catálogo
   useEffect(() => {
@@ -667,708 +672,311 @@ export function ProjectionSummaryApprovalSubView({
       alert('Debe autorizar al menos un producto con cantidad mayor a cero para poder generar el Packing List.')
       return
     }
-    await onConfirmApproval(rows)
+    if (!ocErpLista) {
+      alert('Registra el n.° de la orden de compra del ERP y sube su foto o PDF antes de aprobar.')
+      return
+    }
+    await onConfirmApproval(rows, ocErp)
   }
 
+  const num = (n: number) => n.toLocaleString('es-PE')
+  const pctRevisados = metrics.skusCount > 0 ? Math.round((metrics.aprobadosCount / metrics.skusCount) * 100) : 0
+  const deltaTexto =
+    metrics.deltaUnidades === 0
+      ? 'Igual a lo proyectado'
+      : `${metrics.deltaUnidades > 0 ? '+' : '−'}${num(Math.abs(metrics.deltaUnidades))} (${metrics.deltaPorcentaje > 0 ? '+' : ''}${metrics.deltaPorcentaje.toLocaleString('es-PE', { maximumFractionDigits: 1 })} %) frente a lo proyectado`
+  const fechaOrden = order.fecha_emision
+    ? new Date(`${order.fecha_emision}T00:00:00`).toLocaleDateString('es-PE', { day: 'numeric', month: 'short', year: 'numeric' })
+    : null
+  const efecto =
+    rows.length === 0
+      ? 'Ningún producto de la matriz tiene compra sugerida mayor a cero. Vuelve a la matriz y revisa los consumos y el stock.'
+      : !allApproved
+        ? `Falta decidir ${metrics.pendientesCount} ${metrics.pendientesCount === 1 ? 'producto' : 'productos'}.`
+        : !ocErpLista
+          ? 'Falta el respaldo del ERP: registra el n.° de la orden de compra y sube su foto o PDF.'
+          : 'Se sube la orden de compra del ERP, se guardan las cantidades autorizadas, la orden pasa a tránsito con tu nombre como aprobador y se abre el packing list.'
+
+  const paletas = (completas: number, puchoCajas: number) => (
+    <>
+      {completas} {completas === 1 ? 'paleta' : 'paletas'}
+      {puchoCajas > 0 && <span className="ap-pucho"> y pucho de {puchoCajas} cj</span>}
+    </>
+  )
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-      {/* 1. Barra de Navegación y Encabezado de la Subvista */}
-      <div
-        style={{
-          background: 'var(--color-surface)',
-          border: '1px solid var(--color-border)',
-          borderRadius: '8px',
-          padding: '16px 20px',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '14px'
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-          <button
-            type="button"
-            className="button secondary button-sm"
-            onClick={onBack}
-            title="Volver a la matriz de cálculo"
-          >
-            ← Volver a la matriz
-          </button>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <h1
-                style={{
-                  margin: 0,
-                  fontSize: '22px',
-                  fontWeight: 600,
-                  color: 'var(--color-brand-deep-text)',
-                  fontFamily: 'Barlow Semi Condensed, sans-serif'
-                }}
-              >
-                Resumen de proyección y aprobación presupuestal
-              </h1>
-              <span
-                className="badge"
-                style={{
-                  background: isOrderEmitted ? 'var(--color-brand-soft)' : '#FFF8EE',
-                  color: isOrderEmitted ? 'var(--color-brand)' : 'var(--color-warning)',
-                  fontWeight: 600,
-                  border: isOrderEmitted ? '1px solid var(--color-brand)' : '1px solid #F5D399'
-                }}
-              >
-                {isOrderEmitted ? 'Orden emitida' : 'Falta aprobación'}
+    <section className="mx-view ap-view" aria-labelledby="ap-title">
+      <button type="button" className="link-back" onClick={onBack}>
+        Volver a la matriz
+      </button>
+
+      <header className="page-head">
+        <div>
+          <h1 id="ap-title" className="page-title">
+            Aprobación de {order.numero_orden}
+          </h1>
+          <ul className="pf-meta">
+            <li>
+              <span className={`pf-level ${isOrderEmitted ? 'is-brand' : 'is-warning'}`}>
+                {isOrderEmitted ? 'Aprobada y emitida' : 'Falta aprobación'}
               </span>
-            </div>
-            <p className="muted" style={{ margin: '4px 0 0 0', fontSize: '13px' }}>
-              Valide producto por producto la cantidad autorizada. Una vez aprobados todos los productos se habilitará el Packing List oficial.
-            </p>
-          </div>
+            </li>
+            <li>Contenedor {order.tipo_contenedor ?? 'sin definir'}</li>
+            {fechaOrden && <li>Emitida el {fechaOrden}</li>}
+          </ul>
         </div>
-
-        {/* Metadatos Rápidos y Acciones Globales */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <div
-            style={{
-              background: 'var(--color-canvas)',
-              border: '1px solid var(--color-border)',
-              borderRadius: '6px',
-              padding: '6px 12px',
-              fontSize: '13px',
-              display: 'flex',
-              gap: '10px'
-            }}
-          >
-            <span>
-              Orden: <strong style={{ color: 'var(--color-brand-deep-text)' }}>{order.numero_orden}</strong>
-            </span>
-            <span>•</span>
-            <span>
-              Contenedor: <strong>{order.tipo_contenedor || '40FT'}</strong>
-            </span>
-            <span>•</span>
-            <span>
-              Fecha: <strong>{order.fecha_emision || new Date().toISOString().split('T')[0]}</strong>
-            </span>
-          </div>
-
+        <div className="page-head-actions">
           {!isOrderEmitted && (
-            <button
-              type="button"
-              className="button secondary button-sm"
-              onClick={handleManualSaveAvance}
-              disabled={isSavingAvance}
-              title="Guardar el avance actual en la base de datos para continuar en otro momento"
-              style={{ fontWeight: 600 }}
-            >
-              {isSavingAvance ? 'Guardando avance...' : 'Guardar avance'}
+            <button type="button" className="button secondary" onClick={() => void handleManualSaveAvance()} disabled={isSavingAvance}>
+              {isSavingAvance ? 'Guardando…' : 'Guardar avance'}
             </button>
           )}
-
-          <button
-            type="button"
-            className="button secondary button-sm"
-            onClick={handleExportExcel}
-            title="Descargar hoja de cálculo formal con firmas para Contabilidad y Gerencia"
-          >
+          <button type="button" className="button secondary" onClick={handleExportExcel}>
             Descargar Excel para contabilidad
           </button>
-
-          {/* Botón Principal Llamativo hacia Packing List */}
-          {!isOrderEmitted && (
-            <button
-              type="button"
-              onClick={handleConfirm}
-              disabled={!allApproved || isEmitting}
-              style={{
-                background: allApproved ? 'var(--color-brand-deep)' : '#CBD5E1',
-                borderColor: allApproved ? 'var(--color-brand-deep)' : '#94A3B8',
-                color: '#FFFFFF',
-                fontWeight: 700,
-                cursor: allApproved ? 'pointer' : 'not-allowed',
-                padding: '7px 16px',
-                borderRadius: '6px',
-                border: '1px solid',
-                fontSize: '13px',
-                transition: 'all 0.2s ease'
-              }}
-              title={
-                allApproved
-                  ? 'Confirmar aprobación definitiva y generar Packing List oficial'
-                  : `Debe confirmar todos los productos para continuar (faltan ${metrics.pendientesCount})`
-              }
-            >
-              {isEmitting
-                ? 'Emitiendo orden...'
-                : allApproved
-                ? 'Confirmar aprobación y generar Packing List →'
-                : `Confirmar y generar Packing List (Faltan ${metrics.pendientesCount})`}
-            </button>
-          )}
         </div>
-      </div>
+      </header>
 
-      {/* Notificación de guardado de avance */}
       {saveStatusMsg && (
-        <div
-          style={{
-            background: '#F0FDF4',
-            border: '1px solid #BBF7D0',
-            color: 'var(--color-success)',
-            borderRadius: '6px',
-            padding: '10px 14px',
-            fontSize: '13px',
-            fontWeight: 500
-          }}
-        >
-          {saveStatusMsg}
+        <div className="notice-bar is-success" role="status">
+          <span>{saveStatusMsg}</span>
         </div>
       )}
 
-      {/* Alerta contextual si la orden ya está congelada en tránsito */}
       {isOrderEmitted && (
-        <div
-          style={{
-            background: 'var(--color-surface)',
-            border: '1px solid var(--color-border)',
-            borderLeft: '4px solid var(--color-brand)',
-            borderRadius: '6px',
-            padding: '12px 16px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '12px'
-          }}
-        >
-          <div>
-            <strong style={{ fontSize: '14px', color: 'var(--color-brand-deep-text)' }}>
-              Registro oficial congelado para auditoría
-            </strong>
-            <p className="muted" style={{ margin: '2px 0 0 0', fontSize: '13px' }}>
-              Esta orden ya fue confirmada y emitida a tránsito. Las cantidades proyectadas vs autorizadas permanecen inmutables para el control forense de existencias.
-            </p>
-          </div>
-          <span
-            className="badge"
-            style={{
-              background: 'var(--color-brand-soft)',
-              color: 'var(--color-brand)',
-              fontWeight: 600
-            }}
-          >
-            Solo lectura
-          </span>
-        </div>
+        <section className="mx-locked" aria-label="Orden emitida">
+          <p className="mx-locked-text">
+            <strong>Orden emitida.</strong> Las cantidades proyectadas y autorizadas quedan fijas para control de
+            existencias.
+          </p>
+        </section>
       )}
 
-      {/* 2. Tira de Métricas e Indicadores Clave de Decisión (KPIs) */}
-      <div className="indicator-strip">
-        <div className="indicator-card">
-          <span className="indicator-label">SKUs en revisión</span>
-          <span className="indicator-value">{metrics.aprobadosCount} de {metrics.skusCount}</span>
-          <span className="indicator-context">
-            {metrics.pendientesCount === 0 ? 'Todos los productos aprobados' : `Faltan ${metrics.pendientesCount} por revisar`}
-          </span>
+      {/* Indicadores de la decisión */}
+      <dl className="kpi-strip" aria-label="Resumen de la aprobación">
+        <div className="kpi">
+          <dt className="kpi-label">Productos decididos</dt>
+          <dd className="kpi-value">
+            {metrics.aprobadosCount} de {metrics.skusCount}
+          </dd>
+          <dd className="kpi-meter" aria-hidden="true">
+            <span className={`kpi-meter-fill${pctRevisados === 100 ? ' is-success' : ''}`} style={{ width: `${pctRevisados}%` }} />
+          </dd>
+          <dd className="kpi-context">
+            {metrics.pendientesCount > 0 ? `Faltan ${metrics.pendientesCount}` : rows.length > 0 ? 'Todos decididos' : 'Sin productos'}
+          </dd>
         </div>
-
-        <div className="indicator-card">
-          <span className="indicator-label">Unidades proyectadas</span>
-          <span className="indicator-value">{metrics.totalProyectadas.toLocaleString('es-PE')}</span>
-          <span className="indicator-context">Cálculo teórico de logística</span>
+        <div className="kpi">
+          <dt className="kpi-label">Unidades aprobadas</dt>
+          <dd className="kpi-value">{num(metrics.totalAprobadas)}</dd>
+          <dd className="kpi-context">
+            De {num(metrics.totalProyectadas)} proyectadas
+            <span className={`ap-delta${metrics.deltaUnidades < 0 ? ' is-down' : metrics.deltaUnidades > 0 ? ' is-up' : ''}`}>
+              {deltaTexto}
+            </span>
+          </dd>
         </div>
-
-        <div className="indicator-card">
-          <span className="indicator-label">Unidades aprobadas</span>
-          <span
-            className="indicator-value"
-            style={{
-              color: metrics.deltaUnidades < 0 ? 'var(--color-warning)' : 'var(--color-success)'
-            }}
-          >
-            {metrics.totalAprobadas.toLocaleString('es-PE')}
-          </span>
-          <span className="indicator-context">
-            {metrics.deltaUnidades < 0
-              ? `Recorte neto: ${metrics.deltaUnidades.toLocaleString('es-PE')} unid (${Math.round(metrics.deltaPorcentaje)}%)`
-              : metrics.deltaUnidades === 0
-              ? 'Aprobación idéntica al 100%'
-              : `Incremento: +${metrics.deltaUnidades.toLocaleString('es-PE')} unid`}
-          </span>
+        <div className="kpi">
+          <dt className="kpi-label">Cajas aprobadas</dt>
+          <dd className="kpi-value">{num(metrics.totalCajasAprobadas)}</dd>
+          <dd className="kpi-context">A transportar</dd>
         </div>
-
-        <div className="indicator-card">
-          <span className="indicator-label">Cajas físicas aprobadas</span>
-          <span className="indicator-value">{metrics.totalCajasAprobadas.toLocaleString('es-PE')}</span>
-          <span className="indicator-context">Cajas totales a transportar</span>
+        <div className="kpi">
+          <dt className="kpi-label">Bultos</dt>
+          <dd className="kpi-value">{num(metrics.totalBultos)}</dd>
+          <dd className="kpi-context">
+            {num(metrics.totalPaletasCompletas)} paletas completas
+            {metrics.totalPuchos > 0 ? ` y ${num(metrics.totalPuchos)} cajas en puchos` : ', sin puchos'}
+          </dd>
         </div>
+      </dl>
 
-        <div className="indicator-card">
-          <span className="indicator-label">Paletas completas</span>
-          <span className="indicator-value" style={{ color: 'var(--color-brand)' }}>
-            {metrics.totalPaletasCompletas}
-          </span>
-          <span className="indicator-context">Cargas estándar homogéneas</span>
+      {/* Filtros y acciones en bloque */}
+      <div className="mp-toolbar">
+        <input
+          type="search"
+          className="mp-search"
+          placeholder="Buscar por SKU o producto"
+          value={searchFilter}
+          onChange={(e) => setSearchFilter(e.target.value)}
+          aria-label="Buscar producto"
+        />
+        <div className="mp-segmented" role="group" aria-label="Decisión">
+          <button type="button" aria-pressed={statusFilter === 'ALL'} onClick={() => setStatusFilter('ALL')}>
+            Todos <span>{metrics.skusCount}</span>
+          </button>
+          <button type="button" aria-pressed={statusFilter === 'PENDIENTES'} onClick={() => setStatusFilter('PENDIENTES')}>
+            Por decidir <span>{metrics.pendientesCount}</span>
+          </button>
+          <button type="button" aria-pressed={statusFilter === 'APROBADOS'} onClick={() => setStatusFilter('APROBADOS')}>
+            Decididos <span>{metrics.aprobadosCount}</span>
+          </button>
         </div>
-
-        <div className="indicator-card">
-          <span className="indicator-label">Bultos físicos en Operaciones</span>
-          <span className="indicator-value" style={{ color: 'var(--color-brand-deep-text)' }}>
-            {metrics.totalBultos}
-          </span>
-          <span className="indicator-context">
-            {metrics.totalPuchos > 0 ? `Incluye ${metrics.totalPuchos} cajas en puchos` : 'Sin puchos sueltos'}
-          </span>
-        </div>
-      </div>
-
-      {/* 3. Barra de Filtros y Acciones Masivas */}
-      <div
-        style={{
-          background: 'var(--color-surface)',
-          border: '1px solid var(--color-border)',
-          borderRadius: '8px',
-          padding: '12px 16px',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '12px'
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <input
-            type="text"
-            className="input"
-            style={{ width: '260px', padding: '6px 12px', fontSize: '13px' }}
-            placeholder="Buscar por SKU o producto..."
-            value={searchFilter}
-            onChange={(e) => setSearchFilter(e.target.value)}
-          />
-
-          <div style={{ display: 'flex', gap: '6px' }}>
-            <button
-              type="button"
-              className={`button ${statusFilter === 'ALL' ? 'primary' : 'secondary'} button-sm`}
-              onClick={() => setStatusFilter('ALL')}
-            >
-              Todos ({rows.length})
+        {!isOrderEmitted && rows.length > 0 && (
+          <div className="ap-bulk">
+            <button type="button" className="btn-detail" onClick={handleApproveAll100}>
+              Aprobar todo al 100 %
             </button>
-            <button
-              type="button"
-              className={`button ${statusFilter === 'APROBADOS' ? 'primary' : 'secondary'} button-sm`}
-              onClick={() => setStatusFilter('APROBADOS')}
-            >
-              Aprobados ({metrics.aprobadosCount})
-            </button>
-            <button
-              type="button"
-              className={`button ${statusFilter === 'PENDIENTES' ? 'primary' : 'secondary'} button-sm`}
-              onClick={() => setStatusFilter('PENDIENTES')}
-            >
-              Pendientes ({metrics.pendientesCount})
-            </button>
-          </div>
-        </div>
-
-        {!isOrderEmitted && (
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button
-              type="button"
-              className="button secondary button-sm"
-              onClick={handleApproveAll100}
-              title="Aprobar el 100% de las cantidades proyectadas por logística para todos los productos"
-            >
-              Aprobar todo al 100%
-            </button>
-            <button
-              type="button"
-              className="button secondary button-sm"
-              onClick={handleExcludeAll}
-              title="Excluir todos los productos (colocar en 0)"
-            >
-              Excluir todo a 0
+            <button type="button" className="btn-detail-danger" onClick={handleExcludeAll}>
+              Excluir todo
             </button>
           </div>
         )}
       </div>
 
-      {/* 4. Tabla Comparativa Lado a Lado por Producto */}
-      <div className="table-wrap" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: '8px' }}>
-        <table>
+      {/* Tabla: lo proyectado frente a lo aprobado */}
+      <div className="table-wrap mx-wrap">
+        <table className="mx-table ap-table">
           <thead>
-            <tr style={{ background: 'var(--color-canvas)', borderBottom: '2px solid var(--color-border)' }}>
-              <th colSpan={3} style={{ textAlign: 'left', padding: '10px 14px', fontSize: '13px', color: 'var(--color-brand-deep-text)' }}>
-                Identificación del producto
+            <tr className="ap-group">
+              <th scope="colgroup" colSpan={1} className="mx-sticky-0 ap-name-col">
+                <span className="visually-hidden">Producto</span>
               </th>
-              <th colSpan={3} style={{ textAlign: 'center', background: '#F8FAFC', borderLeft: '1px solid var(--color-border)', borderRight: '1px solid var(--color-border)', fontSize: '13px' }}>
-                1. Proyección logística (Base teórica)
+              <th scope="colgroup" colSpan={3} className="ap-g-proj">
+                Proyectado por logística
               </th>
-              <th colSpan={2} style={{ textAlign: 'center', background: '#F2F9FA', borderRight: '1px solid var(--color-border)', fontSize: '13px', color: 'var(--color-brand)' }}>
-                2. Decisión de la empresa (Aprobación)
+              <th scope="colgroup" colSpan={1} className="ap-g-dec">
+                Decisión
               </th>
-              <th colSpan={4} style={{ textAlign: 'center', fontSize: '13px' }}>
-                3. Recálculo físico de empaque y estiba
+              <th scope="colgroup" colSpan={3} className="ap-g-ok">
+                Lo que se compra
               </th>
             </tr>
             <tr>
-              <th style={{ width: '40px', textAlign: 'center' }}>#</th>
-              <th style={{ width: '105px' }}>SKU</th>
-              <th>Producto y factor de empaque</th>
-
-              {/* 1. Proyección Logística */}
-              <th style={{ textAlign: 'right', width: '100px', borderLeft: '1px solid var(--color-border)', background: '#F8FAFC' }}>
-                Unid. proyectadas
+              <th scope="col" className="mx-sticky-0 ap-name-col">
+                Producto
               </th>
-              <th style={{ textAlign: 'right', width: '75px', background: '#F8FAFC' }}>Cajas</th>
-              <th style={{ textAlign: 'center', width: '100px', borderRight: '1px solid var(--color-border)', background: '#F8FAFC' }}>
-                Paletas proy.
+              <th scope="col" className="mx-num ap-g-proj">
+                Unidades
               </th>
-
-              {/* 2. Decisión de la Empresa */}
-              <th style={{ textAlign: 'center', width: '130px', background: '#F2F9FA' }}>Estado decisión</th>
-              <th style={{ textAlign: 'center', width: '160px', borderRight: '1px solid var(--color-border)', background: '#F2F9FA' }}>
-                Acción empresa
+              <th scope="col" className="mx-num ap-g-proj">
+                Cajas
               </th>
-
-              {/* 3. Recálculo Físico */}
-              <th style={{ textAlign: 'center', width: '190px' }}>Nueva cantidad y cálculo</th>
-              <th style={{ textAlign: 'right', width: '75px' }}>Cajas</th>
-              <th style={{ textAlign: 'center', width: '110px' }}>Paletas / Puchos</th>
-              <th style={{ textAlign: 'center', width: '120px' }}>Estado final</th>
+              <th scope="col" className="ap-g-proj">
+                Paletas
+              </th>
+              <th scope="col" className="ap-g-dec">
+                Acción
+              </th>
+              <th scope="col" className="mx-num ap-g-ok">
+                Unidades
+              </th>
+              <th scope="col" className="mx-num ap-g-ok">
+                Cajas
+              </th>
+              <th scope="col" className="ap-g-ok">
+                Paletas
+              </th>
             </tr>
           </thead>
           <tbody>
             {filteredRows.length === 0 ? (
               <tr>
-                <td colSpan={12} style={{ textAlign: 'center', padding: '36px', color: 'var(--color-text-secondary)' }}>
-                  No se encontraron productos que coincidan con los filtros seleccionados.
+                <td colSpan={8} className="mx-empty">
+                  {rows.length === 0 ? 'No hay productos con compra sugerida para aprobar.' : 'Ningún producto coincide con los filtros.'}
                 </td>
               </tr>
             ) : (
-              filteredRows.map((row, idx) => {
+              filteredRows.map((row) => {
                 const isApproved100 = row.estado_decision === 'APROBADO_100'
                 const isApprovedRecalc = row.estado_decision === 'APROBADO_RECALCULO'
                 const isApproved = isApproved100 || isApprovedRecalc
                 const isEditing = row.estado_decision === 'CAMBIANDO'
                 const isPending = row.estado_decision === 'PENDIENTE'
+                const estado = isApproved100
+                  ? { label: 'Aprobado al 100 %', tone: 'is-success' }
+                  : isApprovedRecalc
+                    ? row.cantidad_aprobada === 0
+                      ? { label: 'Excluido', tone: 'is-danger' }
+                      : { label: `Ajustado al ${row.porcentaje_aprobado} %`, tone: 'is-warning' }
+                    : isEditing
+                      ? { label: 'Cambiando la cantidad', tone: 'is-brand' }
+                      : { label: 'Por decidir', tone: '' }
 
                 return (
-                  <tr
-                    key={row.id_item}
-                    style={{
-                      background: isApproved100
-                        ? '#F0FDF4'
-                        : isApprovedRecalc
-                        ? '#F8FAFC'
-                        : isEditing
-                        ? '#FFFDF5'
-                        : 'var(--color-surface)',
-                      transition: 'background 0.15s ease'
-                    }}
-                  >
-                    {/* Identificación */}
-                    <td style={{ textAlign: 'center', color: 'var(--color-text-secondary)', fontSize: '12px' }}>
-                      {idx + 1}
-                    </td>
-                    <td>
-                      <code style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-brand-deep-text)' }}>
-                        {row.sku}
-                      </code>
-                    </td>
-                    <td>
-                      <div>
-                        <strong style={{ color: 'var(--color-text-primary)', fontSize: '13px' }}>
-                          {row.nombre_producto}
-                        </strong>
-                        <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-                          Factor: <strong>{row.unidades_por_caja}</strong> unid/caja • <strong>{row.cajas_por_paleta}</strong> cajas/paleta ({row.unidades_por_caja * row.cajas_por_paleta} unid/paleta)
-                        </div>
-                      </div>
-                    </td>
+                  <tr key={row.id_item} className={isEditing ? 'is-selected' : undefined}>
+                    <th scope="row" className="mx-sticky-0 ap-name-col">
+                      <span className="mp-main">{row.nombre_producto}</span>
+                      <span className="mx-sub">
+                        {row.sku}, {row.unidades_por_caja} u por caja, {row.cajas_por_paleta} cajas por paleta
+                      </span>
+                    </th>
 
-                    {/* 1. Proyección Logística */}
-                    <td style={{ textAlign: 'right', fontWeight: 600, borderLeft: '1px solid var(--color-border)', background: '#F8FAFC' }}>
-                      {row.compra_proyectada.toLocaleString('es-PE')}
-                    </td>
-                    <td style={{ textAlign: 'right', color: 'var(--color-text-secondary)', background: '#F8FAFC' }}>
-                      {row.cajas_proyectadas.toLocaleString('es-PE')}
-                    </td>
-                    <td style={{ textAlign: 'center', borderRight: '1px solid var(--color-border)', background: '#F8FAFC', fontSize: '12px' }}>
-                      {row.paletas_completas_proyectadas} pal.
-                      {row.pucho_cajas_proyectadas > 0 && (
-                        <span style={{ color: 'var(--color-warning)', marginLeft: '4px' }}>
-                          +{row.pucho_cajas_proyectadas} cj
-                        </span>
-                      )}
-                    </td>
+                    <td className="mx-num ap-g-proj">{num(row.compra_proyectada)}</td>
+                    <td className="mx-num ap-g-proj">{num(row.cajas_proyectadas)}</td>
+                    <td className="ap-g-proj ap-pal">{paletas(row.paletas_completas_proyectadas, row.pucho_cajas_proyectadas)}</td>
 
-                    {/* 2. Decisión de la Empresa */}
-                    <td style={{ textAlign: 'center', background: '#F2F9FA' }}>
-                      {isApproved100 && (
-                        <span
-                          className="badge"
-                          style={{
-                            background: '#F0FDF4',
-                            color: 'var(--color-success)',
-                            border: '1px solid #BBF7D0',
-                            fontSize: '11px',
-                            fontWeight: 600
-                          }}
-                        >
-                          Aprobado 100%
-                        </span>
-                      )}
-                      {isApprovedRecalc && (
-                        <span
-                          className="badge"
-                          style={{
-                            background: '#F0FDF4',
-                            color: 'var(--color-success)',
-                            border: '1px solid #BBF7D0',
-                            fontSize: '11px',
-                            fontWeight: 600
-                          }}
-                        >
-                          Aprobado: {row.cantidad_aprobada.toLocaleString('es-PE')}
-                        </span>
-                      )}
-                      {isEditing && (
-                        <span
-                          className="badge"
-                          style={{
-                            background: 'var(--color-brand-soft)',
-                            color: 'var(--color-brand)',
-                            border: '1px solid var(--color-brand)',
-                            fontSize: '11px',
-                            fontWeight: 600
-                          }}
-                        >
-                          En recálculo
-                        </span>
-                      )}
-                      {isPending && (
-                        <span
-                          className="badge"
-                          style={{
-                            background: '#FFF8EE',
-                            color: 'var(--color-warning)',
-                            border: '1px solid #F5D399',
-                            fontSize: '11px',
-                            fontWeight: 600
-                          }}
-                        >
-                          Pendiente
-                        </span>
-                      )}
-                    </td>
-
-                    <td style={{ textAlign: 'center', borderRight: '1px solid var(--color-border)', background: '#F2F9FA' }}>
-                      {!isOrderEmitted ? (
-                        <>
+                    <td className="ap-g-dec ap-dec">
+                      <span className={`pf-level ${estado.tone}`}>{estado.label}</span>
+                      {!isOrderEmitted && (
+                        <span className="ap-dec-actions">
                           {isPending && (
-                            <div style={{ display: 'inline-flex', gap: '6px' }}>
-                              <button
-                                type="button"
-                                className="button primary button-sm"
-                                style={{ padding: '3px 8px', fontSize: '11px', fontWeight: 600 }}
-                                onClick={() => handleAprobar100(row.id_item)}
-                                title="Aprobar la cantidad total proyectada"
-                              >
-                                Aprobar 100%
+                            <>
+                              <button type="button" className="btn-detail" onClick={() => handleAprobar100(row.id_item)}>
+                                Aprobar 100 %
                               </button>
-                              <button
-                                type="button"
-                                className="button secondary button-sm"
-                                style={{ padding: '3px 8px', fontSize: '11px', fontWeight: 600 }}
-                                onClick={() => handleIniciarCambio(row.id_item)}
-                                title="Cambiar la cantidad para autorizar menos y recalcular"
-                              >
-                                Cambiar
+                              <button type="button" className="btn-detail" onClick={() => handleIniciarCambio(row.id_item)}>
+                                Cambiar cantidad
                               </button>
-                            </div>
+                            </>
                           )}
-
                           {isEditing && (
-                            <button
-                              type="button"
-                              className="button secondary button-sm"
-                              style={{ padding: '3px 8px', fontSize: '11px' }}
-                              onClick={() => handleCancelarCambio(row.id_item)}
-                              title="Cancelar cambio y volver a estado pendiente"
-                            >
+                            <button type="button" className="link-button" onClick={() => handleCancelarCambio(row.id_item)}>
                               Cancelar cambio
                             </button>
                           )}
-
                           {isApproved && (
-                            <button
-                              type="button"
-                              className="button secondary button-sm"
-                              style={{ padding: '3px 8px', fontSize: '11px', color: 'var(--color-text-secondary)' }}
-                              onClick={() => handleCancelarAprobacion(row.id_item)}
-                              title="Cancelar la aprobación para permitir modificar o recalcular de nuevo"
-                            >
-                              Cancelar aprobación
+                            <button type="button" className="link-button" onClick={() => handleCancelarAprobacion(row.id_item)}>
+                              Deshacer
                             </button>
                           )}
-                        </>
-                      ) : (
-                        <span className="muted" style={{ fontSize: '12px' }}>
-                          Fijado
                         </span>
                       )}
                     </td>
 
-                    {/* 3. Recálculo Físico de Empaque y Estiba */}
-                    <td style={{ textAlign: 'center' }}>
+                    <td className="mx-num ap-g-ok">
                       {isEditing && !isOrderEmitted ? (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'center' }}>
-                          <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-                            <input
-                              type="number"
-                              className="input"
-                              min={0}
-                              style={{
-                                width: '85px',
-                                padding: '4px 6px',
-                                fontSize: '13px',
-                                fontWeight: 700,
-                                textAlign: 'right'
-                              }}
-                              value={row.cantidad_editable}
-                              onChange={(e) => handleEditableQtyChange(row.id_item, e.target.value)}
-                              placeholder="Cant."
-                            />
-                            <button
-                              type="button"
-                              className="button secondary button-sm"
-                              style={{ padding: '3px 8px', fontSize: '11px', fontWeight: 600 }}
-                              onClick={() => handleCalcularFila(row.id_item)}
-                              title="Calcular nuevo empaque (puede presionarlo cuantas veces necesite)"
-                            >
+                        <span className="ap-edit">
+                          <input
+                            type="number"
+                            className="mx-cell is-strong"
+                            min={0}
+                            value={row.cantidad_editable}
+                            onChange={(e) => handleEditableQtyChange(row.id_item, e.target.value)}
+                            aria-label={`Nueva cantidad de ${row.nombre_producto}`}
+                          />
+                          <span className="ap-edit-actions">
+                            <button type="button" className="btn-detail" onClick={() => handleCalcularFila(row.id_item)}>
                               Calcular
                             </button>
-                          </div>
-                          <button
-                            type="button"
-                            className="button primary button-sm"
-                            style={{
-                              padding: '3px 10px',
-                              fontSize: '11px',
-                              fontWeight: 600,
-                              background: 'var(--color-success)',
-                              borderColor: 'var(--color-success)'
-                            }}
-                            onClick={() => handleAprobarRecalculo(row.id_item)}
-                            title="Confirmar y aprobar este producto con la cantidad calculada"
-                          >
-                            Aprobar recálculo
-                          </button>
-                        </div>
-                      ) : isApproved ? (
-                        <strong style={{ color: 'var(--color-brand-deep-text)', fontSize: '13px' }}>
-                          {row.cantidad_aprobada.toLocaleString('es-PE')} und
-                        </strong>
-                      ) : (
-                        <span className="muted" style={{ fontSize: '12px' }}>
-                          —
-                        </span>
-                      )}
-                    </td>
-
-                    <td style={{ textAlign: 'right', fontWeight: 600 }}>
-                      {isEditing ? (
-                        <span style={{ color: 'var(--color-brand)' }}>
-                          {row.cajas_calculadas_temp !== undefined ? row.cajas_calculadas_temp.toLocaleString('es-PE') : '—'} cj
+                            <button type="button" className="btn-detail ap-confirm" onClick={() => handleAprobarRecalculo(row.id_item)}>
+                              Aprobar
+                            </button>
+                          </span>
                         </span>
                       ) : isApproved ? (
-                        <span>{row.cajas_aprobadas.toLocaleString('es-PE')} cj</span>
+                        <strong>{num(row.cantidad_aprobada)}</strong>
                       ) : (
-                        <span className="muted">({row.cajas_proyectadas} cj)</span>
+                        <span className="mx-sub">Sin decidir</span>
                       )}
                     </td>
-
-                    <td style={{ textAlign: 'center', fontSize: '12px' }}>
-                      {isEditing ? (
-                        <span style={{ color: 'var(--color-brand)' }}>
-                          {row.paletas_calculadas_temp ?? 0} pal.
-                          {(row.puchos_calculados_temp ?? 0) > 0 && (
-                            <span style={{ color: 'var(--color-warning)', marginLeft: '4px' }}>
-                              +{row.puchos_calculados_temp} cj
-                            </span>
-                          )}
-                        </span>
-                      ) : isApproved ? (
-                        <span>
-                          {row.paletas_completas_aprobadas} pal.
-                          {row.pucho_cajas_aprobadas > 0 && (
-                            <span style={{ color: 'var(--color-warning)', marginLeft: '4px' }}>
-                              +{row.pucho_cajas_aprobadas} cj
-                            </span>
-                          )}
-                        </span>
-                      ) : (
-                        <span className="muted">
-                          ({row.paletas_completas_proyectadas} pal.)
-                        </span>
-                      )}
+                    <td className="mx-num ap-g-ok">
+                      {isEditing
+                        ? row.cajas_calculadas_temp !== undefined
+                          ? num(row.cajas_calculadas_temp)
+                          : <span className="mx-sub">Pulsa Calcular</span>
+                        : isApproved
+                          ? num(row.cajas_aprobadas)
+                          : ''}
                     </td>
-
-                    <td style={{ textAlign: 'center' }}>
-                      {isApproved100 && (
-                        <span
-                          className="badge"
-                          style={{
-                            background: '#F0FDF4',
-                            color: 'var(--color-success)',
-                            border: '1px solid #BBF7D0',
-                            fontSize: '11px',
-                            fontWeight: 600
-                          }}
-                        >
-                          100% Aprobado
-                        </span>
-                      )}
-                      {isApprovedRecalc && (
-                        <span
-                          className="badge"
-                          style={{
-                            background: row.cantidad_aprobada === 0 ? '#FEF2F2' : '#FFF8EE',
-                            color: row.cantidad_aprobada === 0 ? 'var(--color-danger)' : 'var(--color-warning)',
-                            border: row.cantidad_aprobada === 0 ? '1px solid #FECACA' : '1px solid #F5D399',
-                            fontSize: '11px',
-                            fontWeight: 600
-                          }}
-                        >
-                          {row.cantidad_aprobada === 0
-                            ? 'Excluido (0)'
-                            : `Recalculado (${row.porcentaje_aprobado}%)`}
-                        </span>
-                      )}
-                      {isEditing && (
-                        <span
-                          className="badge"
-                          style={{
-                            background: 'var(--color-brand-soft)',
-                            color: 'var(--color-brand)',
-                            fontSize: '11px'
-                          }}
-                        >
-                          Editando
-                        </span>
-                      )}
-                      {isPending && (
-                        <span
-                          className="badge"
-                          style={{
-                            background: '#F1F5F9',
-                            color: '#64748B',
-                            fontSize: '11px'
-                          }}
-                        >
-                          Sin confirmar
-                        </span>
-                      )}
+                    <td className="ap-g-ok ap-pal">
+                      {isEditing
+                        ? row.paletas_calculadas_temp !== undefined
+                          ? paletas(row.paletas_calculadas_temp ?? 0, row.puchos_calculados_temp ?? 0)
+                          : ''
+                        : isApproved
+                          ? paletas(row.paletas_completas_aprobadas, row.pucho_cajas_aprobadas)
+                          : ''}
                     </td>
                   </tr>
                 )
@@ -1378,72 +986,41 @@ export function ProjectionSummaryApprovalSubView({
         </table>
       </div>
 
-      {/* 5. Pie de Acciones y Confirmación Final */}
-      <div
-        style={{
-          background: 'var(--color-surface)',
-          border: '1px solid var(--color-border)',
-          borderRadius: '8px',
-          padding: '16px 20px',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '14px'
-        }}
-      >
-        <div>
-          <strong style={{ fontSize: '14px', color: 'var(--color-brand-deep-text)' }}>
-            Efecto de la confirmación:
-          </strong>
-          <p className="muted" style={{ margin: '4px 0 0 0', fontSize: '13px', maxWidth: '650px' }}>
-            {allApproved
-              ? 'Todos los productos han sido confirmados. Al pulsar el botón se guardarán las cantidades autorizadas en la orden de importación y se abrirá directamente el Packing List oficial para Operaciones.'
-              : `Aún no puede continuar: faltan ${metrics.pendientesCount} productos por revisar y confirmar.`}
-          </p>
-        </div>
+      {/* Respaldo de la orden de compra del ERP */}
+      {isOrderEmitted ? (
+        <OcErpEvidenceView order={order} />
+      ) : (
+        <OcErpEvidenceForm value={ocErp} onChange={setOcErp} disabled={isEmitting} />
+      )}
 
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-          <button
-            type="button"
-            className="button secondary"
-            onClick={onBack}
-          >
-            Volver a la matriz
-          </button>
-
-          {!isOrderEmitted && (
+      {/* Confirmación final */}
+      {!isOrderEmitted && (
+        <section className="mi-step ap-footer" aria-labelledby="ap-footer-title">
+          <h2 id="ap-footer-title" className="mi-step-title">
+            Confirmar la aprobación
+          </h2>
+          <p className="rc-step-text">{efecto}</p>
+          <div className="ap-footer-actions">
+            <button type="button" className="button secondary" onClick={onBack}>
+              Volver a la matriz
+            </button>
             <button
               type="button"
+              className="button"
               onClick={handleConfirm}
-              disabled={!allApproved || isEmitting}
-              style={{
-                background: allApproved ? 'var(--color-brand-deep)' : '#CBD5E1',
-                borderColor: allApproved ? 'var(--color-brand-deep)' : '#94A3B8',
-                color: '#FFFFFF',
-                fontWeight: 700,
-                cursor: allApproved ? 'pointer' : 'not-allowed',
-                padding: '9px 20px',
-                borderRadius: '6px',
-                border: '1px solid',
-                fontSize: '14px',
-                transition: 'all 0.2s ease'
-              }}
-              title={
-                allApproved
-                  ? 'Confirmar aprobación definitiva y generar Packing List oficial'
-                  : `Debe confirmar todos los productos para continuar (faltan ${metrics.pendientesCount})`
-              }
+              disabled={!allApproved || !ocErpLista || isEmitting}
             >
               {isEmitting
-                ? 'Emitiendo y generando packing list...'
-                : allApproved
-                ? `Confirmar ${metrics.totalAprobadas.toLocaleString('es-PE')} unid y generar Packing List →`
-                : `Confirmar y generar Packing List (Faltan ${metrics.pendientesCount})`}
+                ? 'Emitiendo…'
+                : rows.length === 0
+                  ? 'Sin productos para aprobar'
+                  : allApproved
+                    ? `Aprobar ${num(metrics.totalAprobadas)} unidades y generar el packing list`
+                    : `Faltan ${metrics.pendientesCount} por decidir`}
             </button>
-          )}
-        </div>
-      </div>
-    </div>
+          </div>
+        </section>
+      )}
+    </section>
   )
 }

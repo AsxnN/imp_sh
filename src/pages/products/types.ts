@@ -1,4 +1,4 @@
-export type ViewTab = 'productos' | 'categorias' | 'proveedores' | 'importacion'
+export type ViewTab = 'productos' | 'categorias' | 'proveedores' | 'agencias' | 'importacion'
 
 export type ModoManejoCodigo = 'PALETIZADO' | 'SERIALIZADO' | 'GRANEL' | 'LOTE' | 'LARGO' | 'PICKING_CAJA' | 'PESO_VARIABLE' | 'PERECEDERO' | 'PELIGROSO' | string
 

@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { supabase } from '../../../lib/supabase'
 import type { Warehouse } from '../types'
 
 type Props = {
@@ -9,6 +10,16 @@ type Props = {
   onDeleteWarehouse: (wh: Warehouse) => void
 }
 
+type Tipo = Warehouse['tipo']
+
+const TIPO_LABEL: Record<Tipo, string> = {
+  PRINCIPAL: 'Almacén principal',
+  TIENDA: 'Punto de venta',
+  MERMA: 'Zona de merma'
+}
+
+type Uso = { paletas: number; posiciones: number }
+
 export function WarehouseAdminSubView({
   warehouses,
   onNewWarehouse,
@@ -16,218 +27,205 @@ export function WarehouseAdminSubView({
   onToggleWarehouseActive,
   onDeleteWarehouse
 }: Props) {
-  const [whListSearch, setWhListSearch] = useState('')
-  const [whListTypeFilter, setWhListTypeFilter] = useState<'ALL' | 'PRINCIPAL' | 'TIENDA' | 'MERMA'>('ALL')
+  const [search, setSearch] = useState('')
+  const [tipoFilter, setTipoFilter] = useState<'ALL' | Tipo>('ALL')
+  const [uso, setUso] = useState<Map<number, Uso> | null>(null)
+  const [deleting, setDeleting] = useState<Warehouse | null>(null)
 
-  const filteredWarehouseList = useMemo(() => {
-    return warehouses.filter((wh) => {
-      if (whListTypeFilter !== 'ALL' && wh.tipo !== whListTypeFilter) {
-        return false
+  // Uso de cada almacén: paletas activas y posiciones de rack configuradas (solo lectura)
+  useEffect(() => {
+    let active = true
+    void Promise.all([
+      supabase.from('etiqueta_rfid').select('id_almacen_actual').eq('estado', 'ACTIVA'),
+      supabase.from('celda_rack').select('id_almacen').eq('tipo_ubicacion', 'RACK')
+    ]).then(([pal, cel]) => {
+      if (!active) return
+      const m = new Map<number, Uso>()
+      const get = (id: number) => m.get(id) ?? { paletas: 0, posiciones: 0 }
+      for (const p of (pal.data ?? []) as { id_almacen_actual: number | null }[]) {
+        if (p.id_almacen_actual == null) continue
+        const u = get(Number(p.id_almacen_actual))
+        m.set(Number(p.id_almacen_actual), { ...u, paletas: u.paletas + 1 })
       }
-      if (whListSearch) {
-        const query = whListSearch.toLowerCase().trim()
-        const nameMatch = wh.nombre.toLowerCase().includes(query)
-        const prefixMatch = wh.prefijo_rfid?.toLowerCase().includes(query)
-        if (!nameMatch && !prefixMatch) return false
+      for (const c of (cel.data ?? []) as { id_almacen: number }[]) {
+        const u = get(Number(c.id_almacen))
+        m.set(Number(c.id_almacen), { ...u, posiciones: u.posiciones + 1 })
       }
-      return true
+      setUso(m)
     })
-  }, [warehouses, whListTypeFilter, whListSearch])
+    return () => {
+      active = false
+    }
+  }, [warehouses])
+
+  const counts = useMemo(() => {
+    const c = { ALL: warehouses.length, PRINCIPAL: 0, TIENDA: 0, MERMA: 0 }
+    for (const w of warehouses) c[w.tipo] += 1
+    return c
+  }, [warehouses])
+
+  const visibles = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return warehouses
+      .filter((w) => tipoFilter === 'ALL' || w.tipo === tipoFilter)
+      .filter((w) => !q || w.nombre.toLowerCase().includes(q) || (w.prefijo_rfid ?? '').toLowerCase().includes(q))
+      .sort((a, b) => Number(b.activo) - Number(a.activo) || a.nombre.localeCompare(b.nombre, 'es'))
+  }, [warehouses, search, tipoFilter])
+
+  const tiposPresentes = (['PRINCIPAL', 'TIENDA', 'MERMA'] as const).filter((t) => counts[t] > 0)
+  const deletingUso = deleting ? uso?.get(deleting.id_almacen) : undefined
 
   return (
-    <div className="panel" style={{ padding: '20px' }}>
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          marginBottom: '16px',
-          flexWrap: 'wrap',
-          gap: '12px'
-        }}
-      >
+    <section className="wa-view" aria-labelledby="wa-title">
+      <header className="loc-panel-head">
         <div>
-          <h3 style={{ margin: 0, fontFamily: 'var(--font-display)', fontSize: '20px', fontWeight: 600 }}>
-            Catálogo y configuración de almacenes
-          </h3>
-          <p className="muted" style={{ margin: '4px 0 0', fontSize: '13.5px' }}>
-            Administra las sedes físicas, puntos de venta y áreas de merma de la empresa.
+          <h2 id="wa-title" className="loc-panel-title">
+            Almacenes
+            <span className="tab-count">{warehouses.length}</span>
+          </h2>
+          <p className="loc-panel-sub">
+            Cada almacén tiene su propio prefijo de tags: las paletas que ingresan allí se etiquetan con él.
           </p>
         </div>
-        <button
-          className="btn-primary"
-          type="button"
-          onClick={onNewWarehouse}
-          style={{ margin: 0 }}
-        >
-          + Registrar nuevo almacén
+        <button className="button" type="button" onClick={onNewWarehouse}>
+          Registrar almacén
         </button>
-      </div>
+      </header>
 
-      <div className="table-controls">
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', flex: 1 }}>
-          <div className="search-group" style={{ flex: '1 1 240px', maxWidth: '380px' }}>
-            <input
-              type="text"
-              placeholder="Buscar sede por nombre o prefijo..."
-              value={whListSearch}
-              onChange={(e) => setWhListSearch(e.target.value)}
-              style={{ width: '100%' }}
-            />
-          </div>
-
-          <div className="filter-group">
-            <label htmlFor="wh-type-filter">Tipo de sede:</label>
-            <select
-              id="wh-type-filter"
-              value={whListTypeFilter}
-              onChange={(e) => setWhListTypeFilter(e.target.value as any)}
-            >
-              <option value="ALL">Todos los tipos</option>
-              <option value="PRINCIPAL">Sede principal</option>
-              <option value="TIENDA">Punto de venta / Tienda</option>
-              <option value="MERMA">Área de merma</option>
-            </select>
-          </div>
-
-          {(whListSearch || whListTypeFilter !== 'ALL') && (
-            <button
-              type="button"
-              className="btn-detail"
-              onClick={() => {
-                setWhListSearch('')
-                setWhListTypeFilter('ALL')
-              }}
-              style={{ padding: '6px 12px' }}
-            >
-              Limpiar filtros
-            </button>
+      {warehouses.length > 3 && (
+        <div className="mp-toolbar">
+          <input
+            type="search"
+            className="mp-search"
+            placeholder="Buscar por nombre o prefijo"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="Buscar almacén"
+          />
+          {tiposPresentes.length > 1 && (
+            <div className="mp-segmented" role="group" aria-label="Tipo de almacén">
+              <button type="button" aria-pressed={tipoFilter === 'ALL'} onClick={() => setTipoFilter('ALL')}>
+                Todos <span>{counts.ALL}</span>
+              </button>
+              {tiposPresentes.map((t) => (
+                <button key={t} type="button" aria-pressed={tipoFilter === t} onClick={() => setTipoFilter(t)}>
+                  {TIPO_LABEL[t]} <span>{counts[t]}</span>
+                </button>
+              ))}
+            </div>
           )}
         </div>
-        <span style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>
-          Mostrando {filteredWarehouseList.length} de {warehouses.length} sedes
-        </span>
-      </div>
+      )}
 
-      <div className="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Nombre del almacén</th>
-              <th>Prefijo RFID</th>
-              <th>Tipo de sede</th>
-              <th className="num-col">Capacidad nominal</th>
-              <th>Estado</th>
-              <th>Acciones</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredWarehouseList.map((wh) => (
-              <tr key={wh.id_almacen}>
-                <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>#{wh.id_almacen}</td>
-                <td>
-                  <strong style={{ fontSize: '14px', color: 'var(--color-text-primary)' }}>{wh.nombre}</strong>
-                </td>
-                <td>
-                  <span
-                    style={{
-                      fontFamily: 'monospace',
-                      fontSize: '11.5px',
-                      fontWeight: 700,
-                      color: 'var(--color-brand)',
-                      background: 'var(--color-brand-soft)',
-                      border: '1px solid rgba(22, 125, 141, 0.25)',
-                      padding: '2px 7px',
-                      borderRadius: '4px'
+      {visibles.length === 0 ? (
+        <p className="pf-empty">Ningún almacén coincide con la búsqueda.</p>
+      ) : (
+        <ul className="mc-list wa-list">
+          {visibles.map((w) => {
+            const u = uso?.get(w.id_almacen)
+            return (
+              <li key={w.id_almacen} className={`wa-row${w.activo ? '' : ' is-inactive'}`}>
+                <div className="mc-row-body">
+                  <span className="mc-row-name">
+                    {w.nombre}
+                    {!w.activo && <span className="mc-tag">Inactivo</span>}
+                  </span>
+                  <span className="mc-row-desc">
+                    {TIPO_LABEL[w.tipo] ?? w.tipo}
+                    {w.prefijo_rfid ? (
+                      <>
+                        , tags <span className="sku-badge">{w.prefijo_rfid}00001</span>
+                      </>
+                    ) : (
+                      ', sin prefijo de tags'
+                    )}
+                  </span>
+                </div>
+
+                <div className="ms-metric">
+                  <span className="ms-metric-label">Paletas activas</span>
+                  <span className="ms-metric-value">{u ? u.paletas : uso ? 0 : '…'}</span>
+                </div>
+                <div className="ms-metric">
+                  <span className="ms-metric-label">Posiciones de rack</span>
+                  <span className={`ms-metric-value${u?.posiciones || !uso ? '' : ' is-empty'}`}>
+                    {u?.posiciones ? u.posiciones : uso ? 'Sin racks' : '…'}
+                  </span>
+                </div>
+                <div className="ms-metric">
+                  <span className="ms-metric-label">Capacidad</span>
+                  <span className={`ms-metric-value${w.capacidad_m3 ? '' : ' is-empty'}`}>
+                    {w.capacidad_m3 ? `${Number(w.capacidad_m3).toLocaleString('es-PE')} m³` : 'Sin definir'}
+                  </span>
+                </div>
+
+                <div className="mc-row-actions">
+                  <button className="btn-detail" type="button" onClick={() => onEditWarehouse(w)}>
+                    Editar
+                  </button>
+                  <button className="btn-detail" type="button" onClick={() => onToggleWarehouseActive(w)}>
+                    {w.activo ? 'Desactivar' : 'Activar'}
+                  </button>
+                  <button className="btn-detail-danger" type="button" onClick={() => setDeleting(w)}>
+                    Eliminar
+                  </button>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+
+      {deleting && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="wa-delete-title">
+          <div className="modal-window confirm-dialog">
+            <h2 id="wa-delete-title" className="confirm-title">
+              ¿Eliminar {deleting.nombre}?
+            </h2>
+            {deletingUso && deletingUso.paletas > 0 ? (
+              <p className="confirm-text">
+                Tiene {deletingUso.paletas} {deletingUso.paletas === 1 ? 'paleta activa' : 'paletas activas'}, así que no se
+                podrá eliminar. Desactívalo para que deje de usarse y conserve su historial.
+              </p>
+            ) : (
+              <ul className="confirm-list">
+                <li>Si nunca tuvo existencias ni movimientos, se borra. No se puede deshacer.</li>
+                <li>Si tiene historial, el sistema no lo permitirá; en ese caso desactívalo.</li>
+              </ul>
+            )}
+            <div className="confirm-actions">
+              <button type="button" className="button secondary" onClick={() => setDeleting(null)}>
+                Cancelar
+              </button>
+              {deletingUso && deletingUso.paletas > 0 ? (
+                deleting.activo && (
+                  <button
+                    type="button"
+                    className="button"
+                    onClick={() => {
+                      onToggleWarehouseActive(deleting)
+                      setDeleting(null)
                     }}
                   >
-                    {wh.prefijo_rfid || '—'}
-                  </span>
-                </td>
-                <td>
-                  <span
-                    style={{
-                      padding: '2px 8px',
-                      borderRadius: '4px',
-                      fontSize: '12px',
-                      fontWeight: 600,
-                      background:
-                        wh.tipo === 'PRINCIPAL'
-                          ? 'var(--color-brand-soft)'
-                          : wh.tipo === 'TIENDA'
-                          ? 'var(--color-canvas)'
-                          : 'rgba(188, 121, 31, 0.1)',
-                      color:
-                        wh.tipo === 'PRINCIPAL'
-                          ? 'var(--color-brand)'
-                          : wh.tipo === 'TIENDA'
-                          ? 'var(--color-text-secondary)'
-                          : 'var(--color-warning)',
-                      border: `1px solid ${
-                        wh.tipo === 'PRINCIPAL'
-                          ? 'rgba(22, 125, 141, 0.25)'
-                          : wh.tipo === 'TIENDA'
-                          ? 'var(--color-border)'
-                          : 'rgba(188, 121, 31, 0.28)'
-                      }`
-                    }}
-                  >
-                    {wh.tipo === 'PRINCIPAL'
-                      ? 'Sede principal'
-                      : wh.tipo === 'TIENDA'
-                      ? 'Punto de venta'
-                      : 'Zona de merma'}
-                  </span>
-                </td>
-                <td className="num-col">{wh.capacidad_m3 ? `${wh.capacidad_m3} m³` : 'Sin límite'}</td>
-                <td>
-                  <span
-                    style={{
-                      padding: '2px 8px',
-                      borderRadius: '4px',
-                      fontSize: '12px',
-                      fontWeight: 600,
-                      background: wh.activo ? 'rgba(47, 125, 79, 0.1)' : 'var(--color-canvas)',
-                      color: wh.activo ? 'var(--color-success)' : 'var(--color-text-secondary)',
-                      border: `1px solid ${wh.activo ? 'rgba(47, 125, 79, 0.28)' : 'var(--color-border)'}`
-                    }}
-                  >
-                    {wh.activo ? 'Activo' : 'Inactivo'}
-                  </span>
-                </td>
-                <td>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button
-                      className="btn-detail"
-                      type="button"
-                      onClick={() => onEditWarehouse(wh)}
-                    >
-                      Configurar
-                    </button>
-                    <button
-                      className="btn-secondary"
-                      type="button"
-                      onClick={() => onToggleWarehouseActive(wh)}
-                      style={{ padding: '4px 10px', fontSize: '12px' }}
-                    >
-                      {wh.activo ? 'Desactivar' : 'Activar'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-detail-danger"
-                      onClick={() => onDeleteWarehouse(wh)}
-                      style={{ padding: '4px 10px', fontSize: '12px' }}
-                    >
-                      Eliminar
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
+                    Desactivar almacén
+                  </button>
+                )
+              ) : (
+                <button
+                  type="button"
+                  className="button danger"
+                  onClick={() => {
+                    onDeleteWarehouse(deleting)
+                    setDeleting(null)
+                  }}
+                >
+                  Eliminar almacén
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
   )
 }

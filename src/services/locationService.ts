@@ -293,41 +293,49 @@ export const locationService = {
   },
 
   // Asignar Paleta a Celda (o a Zona de Campo)
+  /**
+   * Ubica (o mueve) una paleta ya existente en una celda de rack o en la zona de campo.
+   * Lanza un error si la base rechaza el cambio o si la celda ya está ocupada:
+   * la pantalla no debe mostrar una ubicación que no quedó guardada.
+   */
   async assignPalletToCell(palletId: number, cellId: number, warehouseId: number): Promise<boolean> {
-    const isCampo = Number(cellId) >= 9999
-    try {
-      if (isCampo) {
-        // En Zona Campo, buscar si existe celda de CAMPO en celda_rack para evitar violar FK
-        const { data: cData } = await supabase
-          .from('celda_rack')
-          .select('id_celda')
-          .eq('id_almacen', warehouseId)
-          .eq('tipo_ubicacion', 'CAMPO')
-          .maybeSingle()
+    const { data: campoRow } = await supabase
+      .from('celda_rack')
+      .select('id_celda')
+      .eq('id_almacen', warehouseId)
+      .eq('tipo_ubicacion', 'CAMPO')
+      .maybeSingle()
+    const isCampo = Number(cellId) >= 9999 || (campoRow?.id_celda != null && Number(cellId) === Number(campoRow.id_celda))
 
-        if (cData?.id_celda) {
-          await supabase
-            .from('etiqueta_rfid')
-            .update({ id_celda: cData.id_celda, id_almacen_actual: warehouseId, notas: 'ZONA_CAMPO' })
-            .eq('id_etiqueta', palletId)
-        } else {
-          // Si no existe fila física en celda_rack, marcar notas 'ZONA_CAMPO' y id_celda = null
-          await supabase
-            .from('etiqueta_rfid')
-            .update({ id_celda: null, id_almacen_actual: warehouseId, notas: 'ZONA_CAMPO' })
-            .eq('id_etiqueta', palletId)
-        }
-      } else {
-        await supabase
-          .from('etiqueta_rfid')
-          .update({ id_celda: cellId, id_almacen_actual: warehouseId })
-          .eq('id_etiqueta', palletId)
-      }
-    } catch (err) {
-      console.warn('[assignPalletToCell] Error en Supabase:', err)
+    if (!isCampo) {
+      // Una posición de rack admite una sola paleta
+      const { data: ocupante, error: occErr } = await supabase
+        .from('etiqueta_rfid')
+        .select('uid_tag')
+        .eq('id_celda', cellId)
+        .eq('estado', 'ACTIVA')
+        .neq('id_etiqueta', palletId)
+        .limit(1)
+        .maybeSingle()
+      if (occErr) throw new Error(occErr.message)
+      if (ocupante) throw new Error(`La posición ya está ocupada por la paleta ${ocupante.uid_tag}.`)
     }
 
-    // SIEMPRE guardar en localStorage para mantener la UI sincronizada
+    const cambios = isCampo
+      ? { id_celda: campoRow?.id_celda ?? null, id_almacen_actual: warehouseId, notas: 'ZONA_CAMPO' }
+      : // Al pasar al rack se borra la marca de campo; si no, seguiría figurando en campo
+        { id_celda: cellId, id_almacen_actual: warehouseId, notas: null }
+
+    const { data: filas, error } = await supabase
+      .from('etiqueta_rfid')
+      .update(cambios)
+      .eq('id_etiqueta', palletId)
+      .select('id_etiqueta')
+    if (error) throw new Error(error.message)
+    // Sin filas = la paleta no existe o tu rol no puede moverla
+    if (!filas || filas.length === 0) throw new Error('No tienes permiso para mover esta paleta o ya no existe.')
+
+    // La base quedó actualizada; se sincroniza la copia local de respaldo
     return this.saveLocalPalletCellAssignment(palletId, cellId, warehouseId)
   },
 

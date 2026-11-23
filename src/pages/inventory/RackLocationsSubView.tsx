@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo } from 'react'
 import { locationService } from '../../services/locationService'
 import type { LocationType, PalletRecord, RackCell, WarehouseLane } from '../../types/locations'
+import { capitalizar } from '../products/empaque'
 
 type ProductOption = {
   id_producto: number
@@ -38,17 +39,11 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
   const [savingLane, setSavingLane] = useState(false)
   const [resettingLaneId, setResettingLaneId] = useState<number | null>(null)
 
-  // Modal para Asignar Paleta a Celda / Campo
+  // Modal para ubicar una paleta existente: solo se escanea su tag
   const [showAssignModal, setShowAssignModal] = useState(false)
   const [targetCell, setTargetCell] = useState<RackCell | null>(null)
-  const [assignMode, setAssignMode] = useState<'existing' | 'new'>('new')
-  const [selectedPalletId, setSelectedPalletId] = useState<string>('')
-  
-  // Formulario de nueva paleta
-  const [newProdId, setNewProdId] = useState<string>(products[0]?.id_producto ? String(products[0].id_producto) : '')
-  const [newUidTag, setNewUidTag] = useState('')
-  const [newTipo, setNewTipo] = useState<'COMPLETO' | 'PUCHO'>('COMPLETO')
-  const [newPaquetes, setNewPaquetes] = useState('10')
+  const [tagInput, setTagInput] = useState('')
+  const [assignError, setAssignError] = useState<string | null>(null)
   const [savingAssign, setSavingAssign] = useState(false)
 
   const [palletSearch, setPalletSearch] = useState('')
@@ -58,6 +53,10 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
   const [laneQuery, setLaneQuery] = useState('')
   const [laneFilter, setLaneFilter] = useState<'TODOS' | 'CON_ESPACIO' | 'LLENOS' | 'VACIOS'>('TODOS')
   const [selectedLaneId, setSelectedLaneId] = useState<number | null>(null)
+
+  // Confirmación de acciones que liberan ubicaciones
+  const [confirm, setConfirm] = useState<{ title: string; text: string; confirmLabel: string; run: () => Promise<void> } | null>(null)
+  const [confirmBusy, setConfirmBusy] = useState(false)
 
   // Cargar datos al cambiar de almacén
   const loadData = async () => {
@@ -90,6 +89,7 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
       if (e.key === 'Escape') {
         setShowAssignModal(false)
         setShowLaneModal(false)
+        setConfirm(null)
       }
     }
     window.addEventListener('keydown', handleKeyDown)
@@ -196,38 +196,51 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
     })
   }, [pallets, campoCells, warehouseId])
 
-  // Validación de compatibilidad Celda vs Tipo de Producto
+  // Destino de la ventana de ubicar
   const isTargetRack = targetCell?.tipo_ubicacion === 'RACK'
   const isTargetCampo = targetCell?.tipo_ubicacion === 'CAMPO' || targetCell?.codigo_ubicacion?.includes('CAMPO')
 
-  const currentSelectedPallet = useMemo(() => {
-    return unassignedPallets.find((p) => String(p.id_etiqueta) === selectedPalletId) || null
-  }, [unassignedPallets, selectedPalletId])
+  const campoIds = useMemo(() => new Set(campoPallets.map((p) => p.id_etiqueta)), [campoPallets])
+  const ubicacionDe = (p: PalletRecord) =>
+    campoIds.has(p.id_etiqueta)
+      ? 'Zona de campo'
+      : p.id_celda
+        ? p.codigo_ubicacion || cells.find((c) => Number(c.id_celda) === Number(p.id_celda))?.codigo_ubicacion || 'Rack'
+        : null
 
-  const currentPalletProd = useMemo(() => {
-    if (!currentSelectedPallet) return null
-    return products.find((pr) => pr.id_producto === currentSelectedPallet.id_producto) || null
-  }, [currentSelectedPallet, products])
+  // La paleta se identifica solo por su tag (o código de barras): de ahí salen producto, tipo y paquetes
+  const tagBuscado = tagInput.trim().toUpperCase()
+  const paletaEncontrada = useMemo(() => {
+    if (!tagBuscado) return null
+    return (
+      pallets.find(
+        (p) => p.uid_tag.toUpperCase() === tagBuscado || (p.codigo_barras || '').toUpperCase() === tagBuscado
+      ) ?? null
+    )
+  }, [pallets, tagBuscado])
 
-  const isCurrentPalletRestrictedToCampo = useMemo(() => {
-    if (!currentSelectedPallet) return false
-    const modo = currentPalletProd?.modo_manejo || currentSelectedPallet.producto?.modo_manejo
-    const ubic = currentPalletProd?.ubicacion_permitida || currentSelectedPallet.producto?.ubicacion_permitida || (modo === 'SERIALIZADO' ? 'CAMPO' : 'AMBAS')
+  const productoEncontrado = useMemo(
+    () => (paletaEncontrada ? products.find((pr) => pr.id_producto === paletaEncontrada.id_producto) ?? null : null),
+    [paletaEncontrada, products]
+  )
+
+  const soloCampo = useMemo(() => {
+    if (!paletaEncontrada) return false
+    const modo = productoEncontrado?.modo_manejo || paletaEncontrada.producto?.modo_manejo
+    const ubic =
+      productoEncontrado?.ubicacion_permitida ||
+      paletaEncontrada.producto?.ubicacion_permitida ||
+      (modo === 'SERIALIZADO' ? 'CAMPO' : 'AMBAS')
     return modo === 'SERIALIZADO' && ubic === 'CAMPO'
-  }, [currentSelectedPallet, currentPalletProd])
+  }, [paletaEncontrada, productoEncontrado])
 
-  const currentNewProd = useMemo(() => {
-    return products.find((p) => String(p.id_producto) === newProdId) || null
-  }, [products, newProdId])
-
-  const isNewProdRestrictedToCampo = useMemo(() => {
-    if (!currentNewProd) return false
-    const modo = currentNewProd.modo_manejo
-    const ubic = currentNewProd.ubicacion_permitida || (modo === 'SERIALIZADO' ? 'CAMPO' : 'AMBAS')
-    return modo === 'SERIALIZADO' && ubic === 'CAMPO'
-  }, [currentNewProd])
-
-  const isAssignBlocked = Boolean(isTargetRack && (assignMode === 'existing' ? isCurrentPalletRestrictedToCampo : isNewProdRestrictedToCampo))
+  const yaEstaAqui = Boolean(
+    paletaEncontrada &&
+      targetCell &&
+      (isTargetCampo ? campoIds.has(paletaEncontrada.id_etiqueta) : Number(paletaEncontrada.id_celda) === Number(targetCell.id_celda))
+  )
+  const isAssignBlocked = Boolean(isTargetRack && soloCampo)
+  const ubicacionActual = paletaEncontrada ? ubicacionDe(paletaEncontrada) : null
 
   // Métricas del almacén
   const metrics = useMemo(() => {
@@ -284,20 +297,6 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
     setModalLevels([...modalLevels, { numero_nivel: nextLevel, capacidad_paletas: 4 }])
   }
 
-  // Ajustar cantidad total de niveles directamente
-  function handleSetTotalLevels(count: number) {
-    if (count < 1) return
-    const current = [...modalLevels]
-    if (count > current.length) {
-      for (let i = current.length + 1; i <= count; i++) {
-        current.push({ numero_nivel: i, capacidad_paletas: 4 })
-      }
-    } else if (count < current.length) {
-      current.splice(count)
-    }
-    setModalLevels(current)
-  }
-
   // Eliminar último nivel
   function handleRemoveLevel(index: number) {
     if (modalLevels.length <= 1) return
@@ -335,759 +334,427 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
   }
 
   // Abrir modal de asignación para una celda
-  async function handleOpenAssign(cell: RackCell) {
+  function handleOpenAssign(cell: RackCell) {
     setTargetCell(cell)
-    const isRack = cell.tipo_ubicacion === 'RACK'
-
-    // Filtrar paletas que sean elegibles según la regla de ubicación
-    const eligiblePallets = unassignedPallets.filter((p) => {
-      if (!isRack) return true // En Zona Campo todo producto es apto
-      const prod = products.find((pr) => pr.id_producto === p.id_producto)
-      const modo = prod?.modo_manejo || p.producto?.modo_manejo
-      const ubic = prod?.ubicacion_permitida || p.producto?.ubicacion_permitida || (modo === 'SERIALIZADO' ? 'CAMPO' : 'AMBAS')
-      return !(modo === 'SERIALIZADO' && ubic === 'CAMPO')
-    })
-
-    setAssignMode(unassignedPallets.length > 0 ? 'existing' : 'new')
-    setSelectedPalletId(
-      eligiblePallets[0]?.id_etiqueta
-        ? String(eligiblePallets[0].id_etiqueta)
-        : unassignedPallets[0]?.id_etiqueta
-        ? String(unassignedPallets[0].id_etiqueta)
-        : ''
-    )
-
-    // Preseleccionar un producto permitido si se crea nueva paleta
-    if (isRack) {
-      const allowedProd = products.find(
-        (p) => !(p.modo_manejo === 'SERIALIZADO' && (p.ubicacion_permitida === 'CAMPO' || !p.ubicacion_permitida))
-      )
-      if (allowedProd) {
-        setNewProdId(String(allowedProd.id_producto))
-      }
-    } else if (products[0]) {
-      setNewProdId(String(products[0].id_producto))
-    }
-
-    try {
-      const suggestedTag = await locationService.suggestNextRfidTag(warehouseId)
-      setNewUidTag(suggestedTag)
-    } catch {
-      setNewUidTag(`TAG-${Math.floor(100000 + Math.random() * 900000)}`)
-    }
+    setTagInput('')
+    setAssignError(null)
     setShowAssignModal(true)
   }
 
-  // Asignar o crear paleta
+  // Ubicar (o mover) la paleta escaneada
   async function handleSaveAssign(e: React.FormEvent) {
     e.preventDefault()
-    if (!targetCell) return
-
-    if (isAssignBlocked) {
-      setErrorMsg(
-        'Operación no permitida: Los productos de categoría Serializado unitario configurados para Zona Campo no pueden ubicarse en celdas de rack Drive-In.'
-      )
-      return
-    }
-
+    if (!targetCell || !paletaEncontrada || isAssignBlocked || yaEstaAqui) return
     setSavingAssign(true)
+    setAssignError(null)
     setErrorMsg(null)
     setSuccessMsg(null)
-
+    const destino = isTargetCampo ? 'la zona de campo' : targetCell.codigo_ubicacion
     try {
-      if (assignMode === 'existing' && selectedPalletId) {
-        await locationService.assignPalletToCell(
-          parseInt(selectedPalletId),
-          targetCell.id_celda,
-          warehouseId
-        )
-        setSuccessMsg(`Paleta asignada a ${targetCell.codigo_ubicacion} exitosamente.`)
-      } else {
-        const prod = products.find((p) => String(p.id_producto) === newProdId)
-        await locationService.createPallet({
-          id_producto: parseInt(newProdId),
-          id_almacen: warehouseId,
-          uid_tag: (newUidTag || `TAG-${Date.now()}`).trim().toUpperCase(),
-          codigo_barras: (newUidTag || `TAG-${Date.now()}`).trim().toUpperCase(),
-          tipo_paleta: newTipo,
-          cantidad_paquetes: parseInt(newPaquetes) || 1,
-          id_celda: targetCell.id_celda,
-          sku: prod?.sku,
-          nombre: prod?.nombre
-        })
-        setSuccessMsg(`Nueva paleta creada y ubicada en ${targetCell.codigo_ubicacion}.`)
-      }
+      await locationService.assignPalletToCell(paletaEncontrada.id_etiqueta, targetCell.id_celda, warehouseId)
+      setSuccessMsg(
+        ubicacionActual
+          ? `Moviste ${paletaEncontrada.uid_tag} de ${ubicacionActual.toLowerCase() === 'zona de campo' ? 'la zona de campo' : ubicacionActual} a ${destino}.`
+          : `Ubicaste ${paletaEncontrada.uid_tag} en ${destino}.`
+      )
       setShowAssignModal(false)
       setTargetCell(null)
       await loadData()
-    } catch (err: any) {
-      setErrorMsg(`Error en asignación: ${err.message}`)
+    } catch (err) {
+      setAssignError(err instanceof Error ? err.message : 'No se pudo ubicar la paleta.')
     } finally {
       setSavingAssign(false)
     }
   }
 
-  // Desasignar paleta de su celda
-  async function handleUnassign(palletId: number | undefined | null, codigo: string, cellId?: number | null) {
-    if (!window.confirm(`¿Liberar la ubicación ${codigo}? La paleta quedará sin espacio asignado en el rack.`)) {
-      return
-    }
-    try {
-      await locationService.unassignPallet(palletId, cellId, warehouseId)
-      setSuccessMsg(`Ubicación ${codigo} liberada exitosamente.`)
-      await loadData()
-    } catch (err: any) {
-      setErrorMsg(`Error al liberar: ${err.message}`)
-    }
+  // Liberar la ubicación de una paleta (la paleta sigue en el almacén)
+  function handleUnassign(palletId: number | undefined | null, codigo: string, cellId?: number | null) {
+    setConfirm({
+      title: `¿Liberar ${codigo}?`,
+      text: 'La paleta sigue en el almacén y conserva su stock, pero queda sin ubicación hasta que la vuelvas a asignar.',
+      confirmLabel: 'Liberar ubicación',
+      run: async () => {
+        await locationService.unassignPallet(palletId, cellId, warehouseId)
+        setSuccessMsg(`${capitalizar(codigo)} quedó libre.`)
+      }
+    })
   }
 
-  // Reiniciar / liberar todas las paletas de un carril completo
-  async function handleResetLane(lane: WarehouseLane) {
-    const occupiedInLane = rackCells.filter(
-      (c) => c.id_carril === lane.id_carril && c.paleta_ocupante !== null
-    )
+  // Vaciar todas las posiciones de un carril
+  function handleResetLane(lane: WarehouseLane) {
+    const ocupadas = rackCells.filter((c) => c.id_carril === lane.id_carril && c.paleta_ocupante !== null).length
+    if (ocupadas === 0) return
+    setConfirm({
+      title: `¿Vaciar el carril ${lane.codigo_carril}?`,
+      text: `Se liberan ${ocupadas} ${ocupadas === 1 ? 'posición' : 'posiciones'}. Las paletas siguen en el almacén con su stock, pero quedan sin ubicación.`,
+      confirmLabel: 'Vaciar carril',
+      run: async () => {
+        setResettingLaneId(lane.id_carril)
+        try {
+          const res = await locationService.unassignLane(lane.id_carril, warehouseId)
+          setSuccessMsg(`Carril ${lane.codigo_carril} vacío: se liberaron ${res.count} ${res.count === 1 ? 'paleta' : 'paletas'}.`)
+        } finally {
+          setResettingLaneId(null)
+        }
+      }
+    })
+  }
 
-    if (occupiedInLane.length === 0) {
-      window.alert(`El carril "${lane.nombre}" (${lane.codigo_carril}) ya está completamente vacío. No tiene paletas asignadas.`)
-      return
-    }
-
-    const confirmed = window.confirm(
-      `¿Deseas reiniciar el carril "${lane.nombre}" (${lane.codigo_carril})?\n\n` +
-      `Se liberarán ${occupiedInLane.length} paleta(s) de sus posiciones en este carril.\n` +
-      `Las posiciones quedarán vacías y las paletas permanecerán en el almacén como paletas sin ubicar (su stock no se borrará).`
-    )
-
-    if (!confirmed) return
-
-    setResettingLaneId(lane.id_carril)
+  async function runConfirm() {
+    if (!confirm) return
+    setConfirmBusy(true)
     setErrorMsg(null)
     setSuccessMsg(null)
-
     try {
-      const res = await locationService.unassignLane(lane.id_carril, warehouseId)
-      setSuccessMsg(`Se reinició el carril "${lane.nombre}" exitosamente. Se liberaron ${res.count} paletas.`)
+      await confirm.run()
+      setConfirm(null)
       await loadData()
-    } catch (err: any) {
-      setErrorMsg(`Error al reiniciar el carril: ${err.message}`)
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : String(err))
+      setConfirm(null)
     } finally {
-      setResettingLaneId(null)
+      setConfirmBusy(false)
     }
   }
 
+  const pctRack = metrics.totalSlots > 0 ? Math.round((metrics.occupiedSlots / metrics.totalSlots) * 100) : 0
+  const sinUbicar = unassignedPallets.length
+  const campoPuedeSubir = metrics.totalCampo > 0 && metrics.freeSlots > 0
+  const tipoPaleta = (t: string) => (t === 'COMPLETO' ? 'Completa' : 'Pucho')
 
   return (
-    <div className="tab-pane active" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      {/* Alertas */}
+    <section className="loc-view" aria-label={`Ubicaciones de ${warehouseName}`}>
       {errorMsg && (
-        <div className="login-error-banner" role="alert" style={{ margin: 0 }}>
-          {errorMsg}
+        <div className="notice-bar is-danger" role="alert">
+          <span>{errorMsg}</span>
+          <button type="button" className="notice-bar-close" onClick={() => setErrorMsg(null)}>
+            Cerrar
+          </button>
         </div>
       )}
       {successMsg && (
-        <div
-          role="status"
-          style={{
-            padding: '10px 16px',
-            backgroundColor: 'var(--color-status-green-bg)',
-            border: '1px solid var(--color-status-green-border)',
-            borderRadius: '4px',
-            color: 'var(--color-success)',
-            fontSize: '14px',
-            fontWeight: 500
-          }}
-        >
-          {successMsg}
+        <div className="notice-bar is-success" role="status">
+          <span>{successMsg}</span>
+          <button type="button" className="notice-bar-close" onClick={() => setSuccessMsg(null)}>
+            Cerrar
+          </button>
         </div>
       )}
 
-      {/* Resumen compacto de ubicaciones (los indicadores generales están arriba) */}
-      <div className="metrics" style={{ margin: '0 0 14px' }} aria-label="Resumen de ubicaciones">
-        <span>{lanes.length} {lanes.length === 1 ? 'carril' : 'carriles'} Drive-In</span>
-        <span>{metrics.totalSlots} posiciones en rack</span>
-        <span>
-          {metrics.occupiedSlots} ocupadas
-          {metrics.totalSlots > 0 ? ` (${((metrics.occupiedSlots / metrics.totalSlots) * 100).toFixed(0)} %)` : ''}
-        </span>
-        <span>{metrics.freeSlots} libres</span>
-        <span>{metrics.totalCampo} en zona campo (piso)</span>
-      </div>
-
-      {/* Selector de subvista: Plano vs Listado de Paletas */}
-      <div style={{ display: 'flex', gap: '8px', borderBottom: '1px solid var(--color-border)', paddingBottom: '12px' }}>
-        <button
-          type="button"
-          onClick={() => setActiveTab('mapa')}
-          style={{
-            padding: '8px 16px',
-            borderRadius: '4px',
-            border: activeTab === 'mapa' ? '1px solid var(--color-brand)' : '1px solid var(--color-border)',
-            backgroundColor: activeTab === 'mapa' ? 'var(--color-brand-soft)' : 'var(--color-surface)',
-            color: activeTab === 'mapa' ? 'var(--color-brand)' : 'var(--color-text-primary)',
-            fontWeight: activeTab === 'mapa' ? 600 : 500,
-            fontSize: '14px',
-            cursor: 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px'
-          }}
-        >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <rect width="7" height="7" x="3" y="3" rx="1" />
-            <rect width="7" height="7" x="14" y="3" rx="1" />
-            <rect width="7" height="7" x="14" y="14" rx="1" />
-            <rect width="7" height="7" x="3" y="14" rx="1" />
-          </svg>
-          <span>Plano de racks y zona campo</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('paletas')}
-          style={{
-            padding: '8px 16px',
-            borderRadius: '4px',
-            border: activeTab === 'paletas' ? '1px solid var(--color-brand)' : '1px solid var(--color-border)',
-            backgroundColor: activeTab === 'paletas' ? 'var(--color-brand-soft)' : 'var(--color-surface)',
-            color: activeTab === 'paletas' ? 'var(--color-brand)' : 'var(--color-text-primary)',
-            fontWeight: activeTab === 'paletas' ? 600 : 500,
-            fontSize: '14px',
-            cursor: 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px'
-          }}
-        >
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <line x1="8" y1="6" x2="21" y2="6" />
-            <line x1="8" y1="12" x2="21" y2="12" />
-            <line x1="8" y1="18" x2="21" y2="18" />
-            <line x1="3" y1="6" x2="3.01" y2="6" />
-            <line x1="3" y1="12" x2="3.01" y2="12" />
-            <line x1="3" y1="18" x2="3.01" y2="18" />
-          </svg>
-          <span>Listado de paletas activas ({pallets.length})</span>
-        </button>
-      </div>
-
-      {activeTab === 'mapa' ? (
-        <>
-          {/* Barra de Acciones de Ubicaciones */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-            <div>
-              <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '20px', fontWeight: 600, color: 'var(--color-brand-deep-text)', margin: 0 }}>
-                Plano de Racks Drive-In · {warehouseName}
-              </h2>
-          <p style={{ margin: '4px 0 0 0', fontSize: '14px', color: 'var(--color-text-secondary)' }}>
-            Estantería compacta de acumulación por fila india (LIFO). Cada nivel cuenta con su propia profundidad de cola.
-          </p>
-        </div>
-        <div style={{ display: 'flex', gap: '10px' }}>
-          <button
-            type="button"
-            className="action-button secondary"
-            onClick={handleOpenNewLane}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-            <span>Configurar nuevo carril</span>
+      {/* Barra: vista + resumen + acciones */}
+      <div className="loc-bar">
+        <div className="mp-segmented" role="group" aria-label="Forma de ver las ubicaciones">
+          <button type="button" aria-pressed={activeTab === 'mapa'} onClick={() => setActiveTab('mapa')}>
+            Plano
           </button>
-          {campoCells && (
-            <button
-              type="button"
-              className="action-button secondary"
-              onClick={() => handleOpenAssign(campoCells)}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <rect width="18" height="18" x="3" y="3" rx="2" />
-                <path d="M3 9h18M9 21V9" />
-              </svg>
-              <span>+ Paleta a Zona Campo</span>
-            </button>
+          <button type="button" aria-pressed={activeTab === 'paletas'} onClick={() => setActiveTab('paletas')}>
+            Lista de paletas <span>{pallets.length}</span>
+          </button>
+        </div>
+        <p className="loc-summary">
+          <strong>{metrics.occupiedSlots}</strong> de {metrics.totalSlots} posiciones de rack ocupadas ({pctRack} %),{' '}
+          <strong>{metrics.totalCampo}</strong> {metrics.totalCampo === 1 ? 'paleta' : 'paletas'} en zona de campo
+          {sinUbicar > 0 && (
+            <>
+              {' '}y <strong className="loc-warn">{sinUbicar} sin ubicar</strong>
+            </>
           )}
+          .
+        </p>
+        <div className="loc-bar-actions">
+          <button type="button" className="button secondary button-sm" onClick={handleOpenNewLane}>
+            Configurar carril
+          </button>
+          <button type="button" className="button secondary button-sm" onClick={() => void handleOpenAssign(campoCells)}>
+            Ubicar paleta en campo
+          </button>
         </div>
       </div>
 
       {loading ? (
-        <div style={{ padding: '40px', textAlign: 'center', color: 'var(--color-text-secondary)' }}>
-          Cargando estructura de racks y ubicaciones…
-        </div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+        <p className="mp-state">Cargando racks y ubicaciones…</p>
+      ) : activeTab === 'mapa' ? (
+        <>
+          {/* Carriles */}
           {lanes.length === 0 ? (
-            <div className="empty-state-panel" style={{ padding: '40px', textAlign: 'center' }}>
-              <h3 style={{ fontFamily: 'var(--font-display)', fontSize: '18px', color: 'var(--color-brand-deep-text)' }}>
-                No hay carriles Drive-In configurados en este almacén
-              </h3>
-              <p style={{ color: 'var(--color-text-secondary)', fontSize: '14px', maxWidth: '500px', margin: '8px auto 16px' }}>
-                Empieza creando el primer carril (ej. Carril 01) e indica cuántos niveles de altura tiene y cuántas paletas de profundidad entran en cada nivel.
+            <div className="mp-state mp-state-empty">
+              <p>
+                {warehouseName} aún no tiene carriles de rack. Crea el primero indicando cuántos niveles tiene y cuántas
+                paletas caben de fondo en cada nivel.
               </p>
-              <button type="button" className="action-button primary" onClick={handleOpenNewLane}>
+              <button type="button" className="button" onClick={handleOpenNewLane}>
                 Crear primer carril
               </button>
             </div>
           ) : (
-            /* Mapa compacto de carriles + detalle del carril seleccionado */
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <section className="panel" aria-label="Mapa de carriles" style={{ padding: '16px' }}>
-                <div className="no-print" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '10px' }}>
-                  <input
-                    type="search"
-                    value={laneQuery}
-                    onChange={(e) => setLaneQuery(e.target.value)}
-                    placeholder="Buscar carril, SKU, producto o tag"
-                    aria-label="Buscar carril, SKU, producto o tag"
-                    className="lane-toolbar-field"
-                    style={{ flex: '1 1 240px', maxWidth: '360px' }}
-                  />
-                  <select className="lane-toolbar-field" value={laneFilter} onChange={(e) => setLaneFilter(e.target.value as typeof laneFilter)} aria-label="Filtrar carriles">
-                    <option value="TODOS">Todos los carriles</option>
-                    <option value="CON_ESPACIO">Con espacio</option>
-                    <option value="LLENOS">Llenos</option>
-                    <option value="VACIOS">Vacíos</option>
-                  </select>
-                  <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', fontSize: '13px', color: 'var(--color-text-secondary)', marginLeft: 'auto' }}>
-                    <span className="lane-legend"><span className="lane-dot ocupada" />Ocupada</span>
-                    <span className="lane-legend"><span className="lane-dot pucho" />Pucho</span>
-                    <span className="lane-legend"><span className="lane-dot" />Libre</span>
-                  </div>
+            <section className="loc-panel" aria-labelledby="loc-lanes-title">
+              <header className="loc-panel-head">
+                <h2 id="loc-lanes-title" className="loc-panel-title">
+                  Racks drive-in
+                  <span className="tab-count">{lanes.length}</span>
+                </h2>
+                <div className="loc-legend" aria-hidden="true">
+                  <span className="lane-legend">
+                    <span className="lane-dot ocupada" />
+                    Completa
+                  </span>
+                  <span className="lane-legend">
+                    <span className="lane-dot pucho" />
+                    Pucho
+                  </span>
+                  <span className="lane-legend">
+                    <span className="lane-dot" />
+                    Libre
+                  </span>
                 </div>
-                <p className="muted" style={{ margin: '0 0 12px', fontSize: '13px' }}>
-                  {laneQueryUpper
-                    ? `${matchingLaneCount} ${matchingLaneCount === 1 ? 'carril coincide' : 'carriles coinciden'} con "${laneQuery.trim()}" · `
-                    : ''}
-                  {visibleLaneSummaries.length} de {lanes.length} carriles · {metrics.occupiedSlots} de {metrics.totalSlots} posiciones ocupadas
-                  {metrics.totalSlots > 0 ? ` (${Math.round((metrics.occupiedSlots / metrics.totalSlots) * 100)} %)` : ''}. Haz clic en un carril para ver su detalle.
-                </p>
+              </header>
 
-                {visibleLaneSummaries.length === 0 ? (
-                  <p className="muted" style={{ textAlign: 'center', padding: '20px' }}>Ningún carril cumple el filtro seleccionado.</p>
-                ) : (
-                  <div className="lane-map">
-                    {visibleLaneSummaries.map((s) => {
-                      const pct = s.total > 0 ? Math.round((s.ocupadas / s.total) * 100) : 0
-                      const seleccionado = selectedLane?.id_carril === s.lane.id_carril
-                      const coincide = laneMatches(s)
-                      return (
-                        <button
-                          key={s.lane.id_carril}
-                          type="button"
-                          className={`lane-tile${seleccionado ? ' selected' : ''}${coincide ? '' : ' dimmed'}`}
-                          onClick={() => setSelectedLaneId(s.lane.id_carril)}
-                          aria-pressed={seleccionado}
-                          title={`${s.lane.nombre}: ${s.ocupadas} de ${s.total} ocupadas${s.principal ? ` · ${s.principal}` : ''}`}
-                        >
-                          <span className="lane-tile-head">
-                            <strong>{s.lane.codigo_carril}</strong>
-                            <span style={{ color: pct === 100 ? 'var(--color-danger)' : 'var(--color-text-secondary)' }}>{pct}%</span>
-                          </span>
-                          <span className="lane-tile-grid">
-                            {s.niveles.map((n) => (
-                              <span key={n.nivel.id_nivel} className="lane-tile-row">
-                                {n.celdas.map((c) => (
-                                  <span
-                                    key={c.id_celda}
-                                    className={`lane-dot${c.paleta_ocupante ? (c.paleta_ocupante.tipo_paleta === 'PUCHO' ? ' pucho' : ' ocupada') : ''}`}
-                                  />
-                                ))}
-                              </span>
-                            ))}
-                          </span>
-                          <span className="lane-tile-foot">
-                            {s.principal ? `${s.principal}${s.productosDistintos > 1 ? ` +${s.productosDistintos - 1}` : ''}` : 'Vacío'}
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
-              </section>
-
-            {selectedLane && [selectedLane].map((lane) => {
-              // Ordenar niveles de arriba a abajo (físico: Nivel 3 arriba, Nivel 1 suelo abajo)
-              const sortedLevels = [...lane.niveles].sort((a, b) => b.numero_nivel - a.numero_nivel)
-
-              const occupiedInLane = rackCells.filter(
-                (c) => c.id_carril === lane.id_carril && c.paleta_ocupante !== null
-              ).length
-
-              return (
-                <div
-                  key={lane.id_carril}
-                  style={{
-                    backgroundColor: 'var(--color-surface)',
-                    border: '1px solid var(--color-border)',
-                    borderRadius: '6px',
-                    overflow: 'hidden'
-                  }}
-                >
-                  {/* Encabezado del Carril */}
-                  <div
-                    style={{
-                      padding: '12px 16px',
-                      backgroundColor: 'var(--color-brand-soft)',
-                      borderBottom: '1px solid var(--color-border)',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center'
-                    }}
-                  >
-                    <div>
-                      <span
-                        style={{
-                          fontSize: '11px',
-                          color: 'var(--color-text-secondary)',
-                          fontWeight: 600
-                        }}
-                      >
-                        Detalle del carril seleccionado
+              {lanes.length > 1 && (
+                <>
+                  <div className="mp-toolbar">
+                    <input
+                      type="search"
+                      className="mp-search"
+                      value={laneQuery}
+                      onChange={(e) => setLaneQuery(e.target.value)}
+                      placeholder="Buscar carril, SKU, producto o tag"
+                      aria-label="Buscar carril, SKU, producto o tag"
+                    />
+                    <select
+                      className="mp-select"
+                      value={laneFilter}
+                      onChange={(e) => setLaneFilter(e.target.value as typeof laneFilter)}
+                      aria-label="Filtrar carriles"
+                    >
+                      <option value="TODOS">Todos los carriles</option>
+                      <option value="CON_ESPACIO">Con espacio</option>
+                      <option value="LLENOS">Llenos</option>
+                      <option value="VACIOS">Vacíos</option>
+                    </select>
+                    {laneQueryUpper && (
+                      <span className="mp-count">
+                        {matchingLaneCount} {matchingLaneCount === 1 ? 'carril coincide' : 'carriles coinciden'}
                       </span>
-                      <h3
-                        style={{
-                          margin: 0,
-                          fontSize: '16px',
-                          fontWeight: 600,
-                          color: 'var(--color-brand-deep-text)',
-                          fontFamily: 'var(--font-display)'
-                        }}
-                      >
-                        {lane.nombre} ({lane.codigo_carril})
-                      </h3>
-                    </div>
-                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                      <button
-                        type="button"
-                        className="action-button secondary"
-                        onClick={() => handleResetLane(lane)}
-                        disabled={resettingLaneId === lane.id_carril}
-                        style={{
-                          padding: '4px 10px',
-                          fontSize: '12px',
-                          color: occupiedInLane > 0 ? 'var(--color-danger)' : 'var(--color-text-secondary)',
-                          borderColor: 'var(--color-border)',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px'
-                        }}
-                        title="Liberar todas las paletas de este carril y vaciar sus celdas"
-                      >
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2" />
-                        </svg>
-                        <span>{resettingLaneId === lane.id_carril ? 'Liberando…' : `Reiniciar carril (${occupiedInLane})`}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="action-button secondary"
-                        onClick={() => handleEditLane(lane)}
-                        style={{ padding: '4px 10px', fontSize: '12px' }}
-                      >
-                        Editar capacidad
-                      </button>
-                    </div>
+                    )}
                   </div>
 
-                  {/* Niveles del Carril (Visualización de Elevación) */}
-                  <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                    {sortedLevels.map((lvl) => {
-                      // Buscar celdas de este nivel
-                      const lvlCells = rackCells
-                        .filter((c) => c.id_carril === lane.id_carril && c.id_nivel === lvl.id_nivel)
-                        .sort((a, b) => (b.posicion_fondo || 0) - (a.posicion_fondo || 0)) // Fondo (P01) a la derecha, Frente a la izquierda
-
-                      return (
-                        <div
-                          key={lvl.id_nivel}
-                          style={{
-                            backgroundColor: 'var(--color-canvas)',
-                            border: '1px solid var(--color-border)',
-                            borderRadius: '4px',
-                            padding: '10px 12px'
-                          }}
-                        >
-                          <div
-                            style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              marginBottom: '8px',
-                              fontSize: '13px'
-                            }}
+                  {visibleLaneSummaries.length === 0 ? (
+                    <p className="pf-empty">Ningún carril cumple el filtro.</p>
+                  ) : (
+                    <div className="lane-map">
+                      {visibleLaneSummaries.map((s) => {
+                        const pct = s.total > 0 ? Math.round((s.ocupadas / s.total) * 100) : 0
+                        const seleccionado = selectedLane?.id_carril === s.lane.id_carril
+                        return (
+                          <button
+                            key={s.lane.id_carril}
+                            type="button"
+                            className={`lane-tile${seleccionado ? ' selected' : ''}${laneMatches(s) ? '' : ' dimmed'}`}
+                            onClick={() => setSelectedLaneId(s.lane.id_carril)}
+                            aria-pressed={seleccionado}
+                            aria-label={`${s.lane.nombre}: ${s.ocupadas} de ${s.total} ocupadas`}
                           >
-                            <span style={{ fontWeight: 600, color: 'var(--color-brand-deep-text)' }}>
-                              Nivel {lvl.numero_nivel} {lvl.numero_nivel === 1 ? '(Piso)' : ''}
+                            <span className="lane-tile-head">
+                              <strong>{s.lane.codigo_carril}</strong>
+                              <span className={pct === 100 ? 'loc-full' : undefined}>{pct} %</span>
                             </span>
-                            <span style={{ color: 'var(--color-text-secondary)', fontSize: '12px' }}>
-                              Profundidad: {lvl.capacidad_paletas} paletas
+                            <span className="lane-tile-grid">
+                              {s.niveles.map((n) => (
+                                <span key={n.nivel.id_nivel} className="lane-tile-row">
+                                  {n.celdas.map((c) => (
+                                    <span
+                                      key={c.id_celda}
+                                      className={`lane-dot${c.paleta_ocupante ? (c.paleta_ocupante.tipo_paleta === 'PUCHO' ? ' pucho' : ' ocupada') : ''}`}
+                                    />
+                                  ))}
+                                </span>
+                              ))}
                             </span>
-                          </div>
+                            <span className="lane-tile-foot">
+                              {s.principal
+                                ? `${s.principal}${s.productosDistintos > 1 ? ` y ${s.productosDistintos - 1} más` : ''}`
+                                : 'Vacío'}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
 
-                          {/* Fila India de Posiciones en Fondo */}
-                          <div
-                            style={{
-                              display: 'flex',
-                              gap: '8px',
-                              overflowX: 'auto',
-                              paddingBottom: '4px'
-                            }}
-                          >
-                            {/* Ordenamos desde Frente hasta Fondo */}
-                            {[...lvlCells].reverse().map((cell) => {
-                              const isOccupied = cell.paleta_ocupante !== null
-                              const isFondo = cell.posicion_fondo === 1
-
-                              return (
-                                <div
-                                  key={cell.id_celda}
-                                  style={{
-                                    flex: '1 1 0',
-                                    minWidth: '95px',
-                                    backgroundColor: isOccupied ? 'var(--color-surface)' : 'var(--color-canvas)',
-                                    border: isOccupied
-                                      ? '1px solid var(--color-brand)'
-                                      : '1px dashed var(--color-border)',
-                                    borderTop: isOccupied ? '3px solid var(--color-brand)' : undefined,
-                                    borderRadius: '4px',
-                                    padding: '8px 6px',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    justifyContent: 'space-between',
-                                    minHeight: '85px',
-                                    boxSizing: 'border-box'
-                                  }}
-                                >
-                                  <div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                      <span
-                                        style={{
-                                          fontSize: '11px',
-                                          fontWeight: 700,
-                                          color: isOccupied ? 'var(--color-brand-deep)' : 'var(--color-text-secondary)'
-                                        }}
-                                      >
-                                        P{cell.posicion_fondo?.toString().padStart(2, '0')}
-                                      </span>
-                                      {isFondo && (
-                                        <span
-                                          style={{
-                                            fontSize: '9px',
-                                            backgroundColor: 'var(--color-brand-soft)',
-                                            color: 'var(--color-brand-deep-text)',
-                                            padding: '1px 3px',
-                                            borderRadius: '2px',
-                                            fontWeight: 600
-                                          }}
-                                          title="Primera en entrar / Fondo del túnel"
-                                        >
-                                          Fondo
-                                        </span>
-                                      )}
-                                    </div>
-                                    <span style={{ fontSize: '10px', color: 'var(--color-text-secondary)', display: 'block', marginTop: '2px' }}>
-                                      {cell.codigo_ubicacion}
-                                    </span>
-                                  </div>
-
-                                  {isOccupied && cell.paleta_ocupante ? (
-                                    <div style={{ marginTop: '4px' }}>
-                                      <span
-                                        style={{
-                                          display: 'block',
-                                          fontSize: '11px',
-                                          fontWeight: 600,
-                                          color: 'var(--color-brand)',
-                                          whiteSpace: 'nowrap',
-                                          overflow: 'hidden',
-                                          textOverflow: 'ellipsis'
-                                        }}
-                                        title={cell.paleta_ocupante.producto_nombre}
-                                      >
-                                        {cell.paleta_ocupante.producto_sku}
-                                      </span>
-                                      <span style={{ fontSize: '10px', color: 'var(--color-text-secondary)', display: 'block' }}>
-                                        {cell.paleta_ocupante.cantidad_paquetes} bultos
-                                      </span>
-                                      <div style={{ display: 'flex', gap: '3px', marginTop: '4px' }}>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleUnassign(cell.paleta_ocupante?.id_etiqueta, cell.codigo_ubicacion, cell.id_celda)}
-                                          style={{
-                                            width: '100%',
-                                            padding: '2px 0',
-                                            fontSize: '9px',
-                                            background: 'none',
-                                            border: '1px solid var(--color-border)',
-                                            borderRadius: '2px',
-                                            color: 'var(--color-text-secondary)',
-                                            cursor: 'pointer'
-                                          }}
-                                          title="Desocupar casilla del rack (la paleta permanece en almacén)"
-                                        >
-                                          Liberar celda
-                                        </button>
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenAssign(cell)}
-                                      style={{
-                                        marginTop: '6px',
-                                        width: '100%',
-                                        padding: '4px 0',
-                                        fontSize: '10px',
-                                        backgroundColor: 'var(--color-surface)',
-                                        border: '1px solid var(--color-border)',
-                                        borderRadius: '3px',
-                                        color: 'var(--color-brand)',
-                                        cursor: 'pointer',
-                                        fontWeight: 500
-                                      }}
-                                    >
-                                      + Asignar
-                                    </button>
-                                  )}
-                                </div>
-                              )
-                            })}
-                          </div>
+              {selectedLane &&
+                (() => {
+                  const lane = selectedLane
+                  const sortedLevels = [...lane.niveles].sort((a, b) => b.numero_nivel - a.numero_nivel)
+                  const enCarril = rackCells.filter((c) => c.id_carril === lane.id_carril)
+                  const ocupadas = enCarril.filter((c) => c.paleta_ocupante !== null).length
+                  // Todas las filas usan la misma cuadrícula: el fondo (P01) queda alineado a la derecha
+                  const maxFondo = Math.max(1, ...enCarril.map((c) => c.posicion_fondo || 1))
+                  const columnas = { gridTemplateColumns: `repeat(${maxFondo}, minmax(104px, 1fr))` }
+                  return (
+                    <article className="loc-lane" aria-labelledby={`loc-lane-${lane.id_carril}`}>
+                      <header className="loc-lane-head">
+                        <div>
+                          <h3 id={`loc-lane-${lane.id_carril}`} className="loc-lane-title">
+                            {lane.nombre}
+                            {lane.nombre !== lane.codigo_carril && <span className="sku-badge">{lane.codigo_carril}</span>}
+                          </h3>
+                          <p className="loc-lane-sub">
+                            {ocupadas} de {enCarril.length} posiciones ocupadas en {sortedLevels.length}{' '}
+                            {sortedLevels.length === 1 ? 'nivel' : 'niveles'}. Se carga por el frente: la primera paleta
+                            en entrar queda al fondo y sale última.
+                          </p>
                         </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
+                        <div className="loc-lane-actions">
+                          <button type="button" className="btn-detail" onClick={() => handleEditLane(lane)}>
+                            Editar niveles
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-detail-danger"
+                            onClick={() => handleResetLane(lane)}
+                            disabled={ocupadas === 0 || resettingLaneId === lane.id_carril}
+                          >
+                            {resettingLaneId === lane.id_carril ? 'Vaciando…' : 'Vaciar carril'}
+                          </button>
+                        </div>
+                      </header>
+
+                      <div className="loc-rack">
+                        <div className="loc-rack-axis" aria-hidden="true">
+                          <span />
+                          <span className="loc-rack-axis-label">
+                            <span>Frente, por donde entra el montacargas</span>
+                            <span>Fondo</span>
+                          </span>
+                        </div>
+                        {sortedLevels.map((lvl) => {
+                          const lvlCells = rackCells
+                            .filter((c) => c.id_carril === lane.id_carril && c.id_nivel === lvl.id_nivel)
+                            .sort((a, b) => (b.posicion_fondo || 0) - (a.posicion_fondo || 0))
+                          return (
+                            <div key={lvl.id_nivel} className="loc-level">
+                              <div className="loc-level-label">
+                                <strong>Nivel {lvl.numero_nivel}</strong>
+                                <span>
+                                  {lvl.numero_nivel === 1 ? 'Piso, ' : ''}
+                                  {lvl.capacidad_paletas} de fondo
+                                </span>
+                              </div>
+                              <ul className="loc-cells" style={columnas} aria-label={`Nivel ${lvl.numero_nivel}`}>
+                                {lvlCells.map((cell) => {
+                                  const p = cell.paleta_ocupante
+                                  return (
+                                    <li
+                                      key={cell.id_celda}
+                                      className={`loc-cell${p ? (p.tipo_paleta === 'PUCHO' ? ' is-pucho' : ' is-full') : ''}`}
+                                      title={cell.codigo_ubicacion}
+                                      style={{ gridColumn: maxFondo - (cell.posicion_fondo || 1) + 1 }}
+                                    >
+                                      <span className="loc-cell-pos">P{cell.posicion_fondo?.toString().padStart(2, '0')}</span>
+                                      {p ? (
+                                        <>
+                                          <span className="loc-cell-sku" title={p.producto_nombre}>
+                                            {p.producto_sku}
+                                          </span>
+                                          <span className="loc-cell-qty">
+                                            {p.cantidad_paquetes} paq.{p.tipo_paleta === 'PUCHO' ? ', pucho' : ''}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            className="loc-cell-btn"
+                                            onClick={() => handleUnassign(p.id_etiqueta, cell.codigo_ubicacion, cell.id_celda)}
+                                          >
+                                            Liberar
+                                          </button>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <span className="loc-cell-free">Libre</span>
+                                          <button
+                                            type="button"
+                                            className="loc-cell-btn is-assign"
+                                            onClick={() => void handleOpenAssign(cell)}
+                                          >
+                                            Asignar
+                                          </button>
+                                        </>
+                                      )}
+                                    </li>
+                                  )
+                                })}
+                              </ul>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </article>
+                  )
+                })()}
+            </section>
           )}
 
-          {/* Panel Especial: Zona de Campo / Piso Libre */}
-          <div
-            style={{
-              backgroundColor: 'var(--color-surface)',
-              border: '1px solid var(--color-border)',
-              borderRadius: '6px',
-              padding: '18px 20px'
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
+          {/* Zona de campo */}
+          <section className="loc-panel" aria-labelledby="loc-campo-title">
+            <header className="loc-panel-head">
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span
-                    style={{
-                      display: 'inline-block',
-                      width: '10px',
-                      height: '10px',
-                      borderRadius: '50%',
-                      backgroundColor: 'var(--color-warning)'
-                    }}
-                  />
-                  <h3
-                    style={{
-                      margin: 0,
-                      fontSize: '17px',
-                      fontWeight: 600,
-                      color: 'var(--color-brand-deep-text)',
-                      fontFamily: 'var(--font-display)'
-                    }}
-                  >
-                    Zona de Campo / Almacenamiento Libre en Piso
-                  </h3>
-                </div>
-                <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: 'var(--color-text-secondary)' }}>
-                  Área abierta sin restricción de casillas. Diseñada para productos sobredimensionados, maquinaria o estiba libre.
+                <h2 id="loc-campo-title" className="loc-panel-title">
+                  Zona de campo
+                  <span className="tab-count">{campoPallets.length}</span>
+                </h2>
+                <p className="loc-panel-sub">
+                  Piso libre, sin posiciones fijas. Para maquinaria, carga sobredimensionada o paletas que aún no suben al
+                  rack.
                 </p>
               </div>
+            </header>
 
-              {campoCells && (
-                <button
-                  type="button"
-                  className="action-button primary"
-                  onClick={() => handleOpenAssign(campoCells)}
-                  style={{ fontSize: '13px', padding: '6px 14px' }}
-                >
-                  + Asignar paleta a Campo
-                </button>
-              )}
-            </div>
+            {campoPuedeSubir && (
+              <p className="mi-alert is-warning" role="status">
+                Hay {metrics.freeSlots} {metrics.freeSlots === 1 ? 'posición libre' : 'posiciones libres'} en rack. Para subir
+                una paleta, usa Quitar de campo y luego Asignar en la posición que elijas.
+              </p>
+            )}
 
             {campoPallets.length === 0 ? (
-              <div
-                style={{
-                  padding: '24px',
-                  backgroundColor: 'var(--color-canvas)',
-                  borderRadius: '4px',
-                  textAlign: 'center',
-                  color: 'var(--color-text-secondary)',
-                  fontSize: '14px'
-                }}
-              >
-                No hay paletas almacenadas actualmente en Zona Campo.
-              </div>
+              <p className="pf-empty">No hay paletas en la zona de campo.</p>
             ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table className="data-table" style={{ width: '100%' }}>
+              <div className="table-wrap">
+                <table className="mp-table">
                   <thead>
                     <tr>
-                      <th style={{ textAlign: 'left' }}>SKU / Producto</th>
-                      <th style={{ textAlign: 'left' }}>Tag RFID / Código</th>
-                      <th style={{ textAlign: 'left' }}>Tipo</th>
-                      <th style={{ textAlign: 'right' }}>Paquetes / Unid.</th>
-                      <th style={{ textAlign: 'left' }}>Ubicación</th>
-                      <th style={{ textAlign: 'center' }}>Acciones</th>
+                      <th scope="col">Producto</th>
+                      <th scope="col">Tag</th>
+                      <th scope="col">Tipo</th>
+                      <th scope="col" className="num-col">
+                        Paquetes
+                      </th>
+                      <th scope="col">
+                        <span className="visually-hidden">Acciones</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
                     {campoPallets.map((p) => (
                       <tr key={p.id_etiqueta}>
                         <td>
-                          <strong>{p.producto?.sku || 'SKU'}</strong>
-                          <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                            {p.producto?.nombre}
-                          </div>
+                          <span className="mp-main inv-name">{p.producto?.nombre ?? 'Producto'}</span>
+                          <span className="mp-sub">{p.producto?.sku}</span>
                         </td>
                         <td>
-                          <code style={{ fontSize: '12px', color: 'var(--color-brand-deep-text)' }}>{p.uid_tag}</code>
-                          {p.codigo_barras && (
-                            <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                              Barra: {p.codigo_barras}
-                            </div>
-                          )}
+                          <span className="sku-badge">{p.uid_tag}</span>
                         </td>
-                        <td>
-                          <span className={`status-badge ${p.tipo_paleta === 'COMPLETO' ? 'active' : 'inactive'}`}>
-                            {p.tipo_paleta === 'COMPLETO' ? 'Paleta entera' : 'Pucho suelto'}
-                          </span>
-                        </td>
-                        <td style={{ textAlign: 'right', fontWeight: 600 }}>{p.cantidad_paquetes}</td>
-                        <td>
-                          <span
-                            style={{
-                              backgroundColor: 'rgba(188, 121, 31, 0.12)',
-                              color: 'var(--color-warning)',
-                              padding: '2px 8px',
-                              borderRadius: '4px',
-                              fontSize: '12px',
-                              fontWeight: 600
-                            }}
+                        <td>{tipoPaleta(p.tipo_paleta)}</td>
+                        <td className="num-col">{p.cantidad_paquetes}</td>
+                        <td className="inv-actions">
+                          <button
+                            type="button"
+                            className="btn-detail"
+                            onClick={() => handleUnassign(p.id_etiqueta, `la paleta ${p.uid_tag} de la zona de campo`, p.id_celda)}
                           >
-                            ZONA CAMPO
-                          </span>
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <div style={{ display: 'flex', gap: '6px', justifyContent: 'center' }}>
-                            <button
-                              type="button"
-                              className="action-button secondary"
-                              onClick={() => handleUnassign(p.id_etiqueta, 'ZONA CAMPO', p.id_celda)}
-                              style={{ padding: '3px 8px', fontSize: '11px' }}
-                              title="Desocupar de Zona Campo (la paleta permanece sin ubicación asignada)"
-                            >
-                              Liberar celda
-                            </button>
-                          </div>
+                            Quitar de campo
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -1095,326 +762,197 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
                 </table>
               </div>
             )}
-          </div>
-        </div>
-      )}
+          </section>
         </>
       ) : (
-        /* VISTA 2: LISTADO Y BAJA DE PALETAS ACTIVAS */
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-            <div>
-              <h2 style={{ fontFamily: 'var(--font-display)', fontSize: '20px', fontWeight: 600, color: 'var(--color-brand-deep-text)', margin: 0 }}>
-                Control y baja de paletas activas · {warehouseName}
-              </h2>
-              <p style={{ margin: '4px 0 0 0', fontSize: '14px', color: 'var(--color-text-secondary)' }}>
-                Búsqueda rápida por SKU, Tag RFID o código de barras. Permite liberar ubicaciones físicas o dar de baja definitiva por consumo interno, merma o venta directa.
-              </p>
-            </div>
-            {campoCells && (
-              <button
-                type="button"
-                className="action-button secondary"
-                onClick={() => handleOpenAssign(campoCells)}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-              >
-                + Enrolar nueva paleta
-              </button>
-            )}
-          </div>
-
-          {/* Barra de búsqueda */}
-          <div style={{ display: 'flex', gap: '12px', alignItems: 'center', backgroundColor: 'var(--color-surface)', padding: '12px 16px', borderRadius: '6px', border: '1px solid var(--color-border)' }}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--color-text-secondary)" strokeWidth="2">
-              <circle cx="11" cy="11" r="8" />
-              <line x1="21" y1="21" x2="16.65" y2="16.65" />
-            </svg>
+        /* Lista de paletas */
+        <section className="loc-panel" aria-label="Lista de paletas activas">
+          <div className="mp-toolbar">
             <input
-              type="text"
-              placeholder="Buscar por SKU, nombre de producto, Tag RFID, código de barras o celda..."
+              type="search"
+              className="mp-search"
+              placeholder="Buscar por SKU, producto, tag, código de barras o ubicación"
               value={palletSearch}
               onChange={(e) => setPalletSearch(e.target.value)}
-              style={{ flex: 1, border: 'none', outline: 'none', fontSize: '14px', backgroundColor: 'transparent', color: 'var(--color-text-primary)' }}
+              aria-label="Buscar paleta"
             />
-            {palletSearch && (
-              <button
-                type="button"
-                onClick={() => setPalletSearch('')}
-                style={{ background: 'none', border: 'none', color: 'var(--color-text-secondary)', cursor: 'pointer', fontSize: '16px' }}
-                title="Limpiar búsqueda"
-              >
-                ×
-              </button>
-            )}
+            <span className="mp-count">
+              {filteredPallets.length === pallets.length
+                ? `${pallets.length} ${pallets.length === 1 ? 'paleta activa' : 'paletas activas'}`
+                : `${filteredPallets.length} de ${pallets.length} paletas`}
+            </span>
           </div>
 
-          {/* Tabla de paletas */}
-          <div style={{ backgroundColor: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: '6px', overflow: 'hidden' }}>
-            <table className="products-table" style={{ width: '100%', margin: 0 }}>
-              <thead>
-                <tr>
-                  <th style={{ textAlign: 'left' }}>Tag RFID / UID</th>
-                  <th style={{ textAlign: 'left' }}>Código de barras</th>
-                  <th style={{ textAlign: 'left' }}>Producto</th>
-                  <th style={{ textAlign: 'center' }}>Tipo</th>
-                  <th style={{ textAlign: 'right' }}>Bultos</th>
-                  <th style={{ textAlign: 'left' }}>Ubicación actual</th>
-                  <th style={{ textAlign: 'center', width: '200px' }}>Acciones</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredPallets.length === 0 ? (
+          {filteredPallets.length === 0 ? (
+            <p className="pf-empty">
+              {palletSearch ? 'Ninguna paleta coincide con la búsqueda.' : `${warehouseName} no tiene paletas activas.`}
+            </p>
+          ) : (
+            <div className="table-wrap">
+              <table className="mp-table">
+                <thead>
                   <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: '36px', color: 'var(--color-text-secondary)' }}>
-                      No se encontraron paletas activas {palletSearch ? 'con el criterio de búsqueda especificado' : 'en este almacén'}.
-                    </td>
+                    <th scope="col">Tag</th>
+                    <th scope="col">Producto</th>
+                    <th scope="col">Tipo</th>
+                    <th scope="col" className="num-col">
+                      Paquetes
+                    </th>
+                    <th scope="col">Ubicación</th>
+                    <th scope="col">
+                      <span className="visually-hidden">Acciones</span>
+                    </th>
                   </tr>
-                ) : (
-                  filteredPallets.map((p) => {
+                </thead>
+                <tbody>
+                  {filteredPallets.map((p) => {
                     const isCampo = p.tipo_ubicacion === 'CAMPO' || p.codigo_ubicacion?.includes('CAMPO')
-
                     return (
                       <tr key={p.id_etiqueta}>
                         <td>
-                          <code style={{ fontWeight: 600, color: 'var(--color-brand-deep-text)', fontSize: '13px' }}>
-                            {p.uid_tag}
-                          </code>
-                        </td>
-                        <td style={{ fontSize: '13px', color: p.codigo_barras ? 'var(--color-text-primary)' : 'var(--color-text-secondary)' }}>
-                          {p.codigo_barras || '—'}
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', flexDirection: 'column' }}>
-                            <strong style={{ color: 'var(--color-text-primary)', fontSize: '14px' }}>
-                              {p.producto?.sku || 'SKU'}
-                            </strong>
-                            <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                              {p.producto?.nombre || 'Producto'}
-                            </span>
-                          </div>
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <span className={`status-badge ${p.tipo_paleta === 'COMPLETO' ? 'active' : 'inactive'}`}>
-                            {p.tipo_paleta === 'COMPLETO' ? 'Paleta entera' : 'Pucho suelto'}
-                          </span>
-                        </td>
-                        <td style={{ textAlign: 'right', fontWeight: 600 }}>
-                          {p.cantidad_paquetes}
-                        </td>
-                        <td>
-                          {p.codigo_ubicacion ? (
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                padding: '3px 8px',
-                                borderRadius: '4px',
-                                fontSize: '12px',
-                                fontWeight: 600,
-                                backgroundColor: isCampo ? 'rgba(188, 121, 31, 0.12)' : 'var(--color-brand-soft)',
-                                color: isCampo ? 'var(--color-warning)' : 'var(--color-brand-deep)'
-                              }}
-                            >
-                              {p.codigo_ubicacion}
-                            </span>
-                          ) : (
-                            <span style={{ color: 'var(--color-text-secondary)', fontSize: '12px', fontStyle: 'italic' }}>
-                              Sin celda asignada
-                            </span>
+                          <span className="sku-badge">{p.uid_tag}</span>
+                          {p.codigo_barras && p.codigo_barras !== p.uid_tag && (
+                            <span className="mp-sub">Código de barras {p.codigo_barras}</span>
                           )}
                         </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <div style={{ display: 'flex', gap: '6px', justifyContent: 'center' }}>
-                            {p.id_celda ? (
-                              <button
-                                type="button"
-                                className="action-button secondary"
-                                onClick={() => handleUnassign(p.id_etiqueta, p.codigo_ubicacion || 'Ubicación', p.id_celda)}
-                                style={{ padding: '4px 8px', fontSize: '12px' }}
-                                title="Liberar de la celda de rack o campo"
-                              >
-                                Liberar celda
-                              </button>
-                            ) : (
-                              <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                                Sin celda
-                              </span>
-                            )}
-                          </div>
+                        <td>
+                          <span className="mp-main inv-name">{p.producto?.nombre ?? 'Producto'}</span>
+                          <span className="mp-sub">{p.producto?.sku}</span>
+                        </td>
+                        <td>{tipoPaleta(p.tipo_paleta)}</td>
+                        <td className="num-col">{p.cantidad_paquetes}</td>
+                        <td>
+                          {isCampo ? (
+                            <span className="inv-campo">Zona de campo</span>
+                          ) : p.codigo_ubicacion ? (
+                            p.codigo_ubicacion
+                          ) : (
+                            <span className="loc-warn">Sin ubicación</span>
+                          )}
+                        </td>
+                        <td className="inv-actions">
+                          {p.id_celda ? (
+                            <button
+                              type="button"
+                              className="btn-detail"
+                              onClick={() =>
+                                handleUnassign(
+                                  p.id_etiqueta,
+                                  isCampo ? `la paleta ${p.uid_tag} de la zona de campo` : p.codigo_ubicacion || 'la ubicación',
+                                  p.id_celda
+                                )
+                              }
+                            >
+                              Liberar
+                            </button>
+                          ) : (
+                            <button type="button" className="btn-detail" onClick={() => void handleOpenAssign(campoCells)}>
+                              Ubicar
+                            </button>
+                          )}
                         </td>
                       </tr>
                     )
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
       )}
 
-      {/* MODAL 1: CONFIGURAR / EDITAR CARRIL DRIVE-IN */}
+      {/* Formulario: configurar carril */}
       {showLaneModal && (
-        <div
-          className="modal-overlay"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setShowLaneModal(false)}
-          style={{
-            backdropFilter: 'blur(8px)',
-            WebkitBackdropFilter: 'blur(8px)',
-            backgroundColor: 'var(--color-modal-overlay)'
-          }}
-        >
+        <div className="modal-overlay" onClick={() => setShowLaneModal(false)}>
           <div
-            className="modal-card"
+            className="modal-window pf-window loc-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="loc-lane-modal-title"
             onClick={(e) => e.stopPropagation()}
-            style={{ maxWidth: '520px', width: '100%' }}
           >
-            <div className="modal-header">
-              <h3 style={{ fontFamily: 'var(--font-display)', margin: 0, fontSize: '18px', color: 'var(--color-brand-deep-text)' }}>
-                Configuración de Carril Drive-In
-              </h3>
-              <button
-                type="button"
-                className="modal-close-button"
-                onClick={() => setShowLaneModal(false)}
-                aria-label="Cerrar modal"
-              >
-                ×
+            <header className="pf-head">
+              <div className="pf-head-main">
+                <h2 id="loc-lane-modal-title" className="pf-title">
+                  {lanes.some((l) => l.codigo_carril === modalLaneCode) ? `Editar carril ${modalLaneCode}` : 'Configurar carril'}
+                </h2>
+                <p className="loc-modal-sub">Cada nivel puede tener distinta profundidad. Las posiciones se generan solas.</p>
+              </div>
+              <button type="button" className="button secondary button-sm" onClick={() => setShowLaneModal(false)}>
+                Cerrar
               </button>
-            </div>
+            </header>
 
-            <form onSubmit={handleSaveLane} style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '12px' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--color-brand-deep-text)', marginBottom: '4px' }}>
-                    Código Carril
-                  </label>
+            <form className="mc-form pf-section" onSubmit={handleSaveLane}>
+              <div className="loc-form-row">
+                <label>
+                  Código
                   <input
                     type="text"
                     required
                     value={modalLaneCode}
                     onChange={(e) => setModalLaneCode(e.target.value.toUpperCase())}
-                    placeholder="ej. C01"
-                    style={{ width: '100%', padding: '8px', border: '1px solid var(--color-border)', borderRadius: '4px' }}
+                    placeholder="C01"
                   />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--color-brand-deep-text)', marginBottom: '4px' }}>
-                    Nombre del Túnel
-                  </label>
+                </label>
+                <label>
+                  Nombre
                   <input
                     type="text"
                     value={modalLaneName}
                     onChange={(e) => setModalLaneName(e.target.value)}
-                    placeholder="ej. Carril 01 Entrada Operaciones"
-                    style={{ width: '100%', padding: '8px', border: '1px solid var(--color-border)', borderRadius: '4px' }}
+                    placeholder="Carril 01, entrada principal"
                   />
-                </div>
+                </label>
               </div>
 
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <label style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-brand-deep-text)' }}>
-                      Cantidad de pisos / niveles:
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      max="15"
-                      value={modalLevels.length}
-                      onChange={(e) => handleSetTotalLevels(Math.max(1, Math.min(15, parseInt(e.target.value) || 1)))}
-                      style={{ width: '60px', padding: '4px 8px', border: '1px solid var(--color-border)', borderRadius: '4px', fontWeight: 700, textAlign: 'center' }}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleAddLevel}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      color: 'var(--color-brand)',
-                      fontSize: '12px',
-                      fontWeight: 600,
-                      cursor: 'pointer'
-                    }}
-                  >
-                    + Agregar nivel superior
-                  </button>
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '240px', overflowY: 'auto' }}>
+              <fieldset className="loc-levels">
+                <legend>Niveles, el más alto arriba</legend>
+                <button type="button" className="link-button" onClick={handleAddLevel} disabled={modalLevels.length >= 15}>
+                  Agregar nivel arriba
+                </button>
+                <ul className="loc-levels-list">
                   {modalLevels.map((lvl, idx) => (
-                    <div
-                      key={lvl.numero_nivel}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '12px',
-                        backgroundColor: 'var(--color-canvas)',
-                        padding: '8px 12px',
-                        borderRadius: '4px',
-                        border: '1px solid var(--color-border)'
-                      }}
-                    >
-                      <span style={{ minWidth: '90px', fontSize: '13px', fontWeight: 600 }}>
-                        Nivel {lvl.numero_nivel} {lvl.numero_nivel === 1 ? '(Piso)' : ''}:
+                    <li key={lvl.numero_nivel} className="loc-level-edit">
+                      <span className="loc-level-edit-name">
+                        Nivel {lvl.numero_nivel}
+                        {lvl.numero_nivel === 1 && <span className="loc-level-edit-note">piso</span>}
                       </span>
-                      <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <label className="loc-level-edit-field">
                         <input
                           type="number"
                           min="1"
                           max="20"
                           value={lvl.capacidad_paletas}
+                          aria-label={`Paletas de fondo en el nivel ${lvl.numero_nivel}`}
                           onChange={(e) => {
                             const val = Math.max(1, parseInt(e.target.value) || 1)
-                            const updated = [...modalLevels]
-                            updated[idx].capacidad_paletas = val
-                            setModalLevels(updated)
+                            setModalLevels(modalLevels.map((l, i) => (i === idx ? { ...l, capacidad_paletas: val } : l)))
                           }}
-                          style={{ width: '70px', padding: '6px', border: '1px solid var(--color-border)', borderRadius: '4px' }}
                         />
-                        <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>paletas de fondo</span>
-                      </div>
+                        paletas de fondo
+                      </label>
                       {modalLevels.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveLevel(idx)}
-                          style={{
-                            background: 'none',
-                            border: 'none',
-                            color: 'var(--color-danger)',
-                            fontSize: '16px',
-                            cursor: 'pointer'
-                          }}
-                          title="Eliminar este nivel"
-                        >
-                          ×
+                        <button type="button" className="link-button" onClick={() => handleRemoveLevel(idx)}>
+                          Quitar
                         </button>
                       )}
-                    </div>
+                    </li>
                   ))}
-                </div>
-              </div>
+                </ul>
+              </fieldset>
 
-              <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', backgroundColor: 'var(--color-brand-soft)', padding: '8px 12px', borderRadius: '4px' }}>
-                <strong>Total a generar:</strong>{' '}
-                {modalLevels.reduce((acc, curr) => acc + curr.capacidad_paletas, 0)} celdas individuales con códigos tipo{' '}
-                <code>{modalLaneCode || 'C01'}-N01-P01</code>.
-              </div>
+              <p className="pf-note">
+                Se generan {modalLevels.reduce((acc, curr) => acc + curr.capacidad_paletas, 0)} posiciones con códigos como{' '}
+                {modalLaneCode || 'C01'}-N01-P01.
+              </p>
 
-              <div className="modal-actions" style={{ justifyContent: 'flex-end', gap: '10px', marginTop: '8px' }}>
-                <button
-                  type="button"
-                  className="action-button secondary"
-                  onClick={() => setShowLaneModal(false)}
-                  disabled={savingLane}
-                >
-                  Cancelar
+              <div className="mc-form-actions">
+                <button type="submit" className="button" disabled={savingLane}>
+                  {savingLane ? 'Guardando…' : 'Guardar carril'}
                 </button>
-                <button type="submit" className="action-button primary" disabled={savingLane}>
-                  {savingLane ? 'Guardando…' : 'Guardar y generar celdas'}
+                <button type="button" className="button secondary" onClick={() => setShowLaneModal(false)} disabled={savingLane}>
+                  Cancelar
                 </button>
               </div>
             </form>
@@ -1422,234 +960,171 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
         </div>
       )}
 
-      {/* MODAL 2: ASIGNAR / ENROLAR PALETA A CELDA O CAMPO */}
+      {/* Formulario: ubicar paleta */}
       {showAssignModal && targetCell && (
-        <div
-          className="modal-overlay"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setShowAssignModal(false)}
-          style={{
-            backdropFilter: 'blur(8px)',
-            WebkitBackdropFilter: 'blur(8px)',
-            backgroundColor: 'var(--color-modal-overlay)'
-          }}
-        >
+        <div className="modal-overlay" onClick={() => setShowAssignModal(false)}>
           <div
-            className="modal-card"
+            className="modal-window pf-window loc-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="loc-assign-title"
             onClick={(e) => e.stopPropagation()}
-            style={{ maxWidth: '480px', width: '100%' }}
           >
-            <div className="modal-header">
-              <div>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-brand)', fontWeight: 700 }}>
-                  Asignación de Ubicación Física
-                </span>
-                <h3 style={{ fontFamily: 'var(--font-display)', margin: 0, fontSize: '18px', color: 'var(--color-brand-deep-text)' }}>
-                  Ubicación: {targetCell.codigo_ubicacion}
-                </h3>
+            <header className="pf-head">
+              <div className="pf-head-main">
+                <h2 id="loc-assign-title" className="pf-title">
+                  {isTargetCampo ? 'Ubicar paleta en zona de campo' : `Ubicar paleta en ${targetCell.codigo_ubicacion}`}
+                </h2>
+                <p className="loc-modal-sub">
+                  {isTargetCampo
+                    ? 'Escanea el tag de la paleta. Acepta cualquier producto, también la maquinaria.'
+                    : 'Escanea el tag de la paleta. No admite equipos que solo se guardan en campo.'}
+                </p>
               </div>
-              <button
-                type="button"
-                className="modal-close-button"
-                onClick={() => setShowAssignModal(false)}
-                aria-label="Cerrar modal"
-              >
-                ×
+              <button type="button" className="button secondary button-sm" onClick={() => setShowAssignModal(false)}>
+                Cerrar
               </button>
-            </div>
+            </header>
 
-            <form onSubmit={handleSaveAssign} style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              {/* Selector de Modo */}
-              {unassignedPallets.length > 0 && (
-                <div style={{ display: 'flex', gap: '10px' }}>
-                  <button
-                    type="button"
-                    className={`action-button ${assignMode === 'new' ? 'primary' : 'secondary'}`}
-                    onClick={() => setAssignMode('new')}
-                    style={{ flex: 1, fontSize: '13px' }}
-                  >
-                    Crear nueva paleta
-                  </button>
-                  <button
-                    type="button"
-                    className={`action-button ${assignMode === 'existing' ? 'primary' : 'secondary'}`}
-                    onClick={() => setAssignMode('existing')}
-                    style={{ flex: 1, fontSize: '13px' }}
-                  >
-                    Paleta sin ubicar ({unassignedPallets.length})
-                  </button>
-                </div>
-              )}
+            <form className="mc-form pf-section" onSubmit={handleSaveAssign}>
+              <label>
+                Tag de la paleta
+                <input
+                  className="ub-tag"
+                  value={tagInput}
+                  onChange={(e) => {
+                    setTagInput(e.target.value.toUpperCase())
+                    setAssignError(null)
+                  }}
+                  placeholder="Escanea o escribe el tag, por ejemplo IMP00012"
+                  autoFocus
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-describedby="ub-tag-result"
+                />
+              </label>
 
-              {assignMode === 'existing' ? (
-                <div>
-                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--color-brand-deep-text)', marginBottom: '4px' }}>
-                    Selecciona la paleta a ubicar
-                  </label>
-                  <select
-                    value={selectedPalletId}
-                    onChange={(e) => setSelectedPalletId(e.target.value)}
-                    style={{ width: '100%', padding: '8px', border: '1px solid var(--color-border)', borderRadius: '4px' }}
-                  >
-                    {unassignedPallets.map((p) => {
-                      const prod = products.find((pr) => pr.id_producto === p.id_producto)
-                      const modo = prod?.modo_manejo || p.producto?.modo_manejo
-                      const ubic = prod?.ubicacion_permitida || p.producto?.ubicacion_permitida || (modo === 'SERIALIZADO' ? 'CAMPO' : 'AMBAS')
-                      const isRestrictedForRack = isTargetRack && modo === 'SERIALIZADO' && ubic === 'CAMPO'
-
-                      return (
-                        <option
-                          key={p.id_etiqueta}
-                          value={p.id_etiqueta}
-                          disabled={isRestrictedForRack}
-                        >
-                          {p.producto?.sku} · Tag: {p.uid_tag} ({p.cantidad_paquetes} bultos)
-                          {isRestrictedForRack
-                            ? ' — [Exclusivo Zona Campo - Serializado]'
-                            : modo === 'SERIALIZADO'
-                            ? ' — (Serializado unitario)'
-                            : ' — (Paletizado estándar)'}
-                        </option>
+              <div id="ub-tag-result" aria-live="polite">
+                {!tagBuscado ? (
+                  <p className="us-help">Con el tag se sabe el producto, si es paleta completa o pucho y cuántos paquetes tiene.</p>
+                ) : !paletaEncontrada ? (
+                  <p className="mi-alert is-warning">
+                    <strong>No hay una paleta activa con el tag {tagBuscado} en {warehouseName}.</strong> Las paletas se registran
+                    al recibir la mercadería (Recepciones) o con Ingresar stock en Inventario.
+                  </p>
+                ) : (
+                  <div className="ub-found">
+                    <dl className="pf-facts">
+                      <div className="pf-fact-wide">
+                        <dt>Producto</dt>
+                        <dd>
+                          {paletaEncontrada.producto?.nombre ?? productoEncontrado?.nombre ?? 'Sin producto'}
+                          <span className="mp-sub">SKU {paletaEncontrada.producto?.sku ?? productoEncontrado?.sku ?? '—'}</span>
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Tipo</dt>
+                        <dd>
+                          <span className={`pf-level ${paletaEncontrada.tipo_paleta === 'PUCHO' ? 'is-warning' : 'is-brand'}`}>
+                            {paletaEncontrada.tipo_paleta === 'PUCHO' ? 'Pucho' : 'Paleta completa'}
+                          </span>
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Paquetes</dt>
+                        <dd>
+                          {paletaEncontrada.cantidad_paquetes.toLocaleString('es-PE')}
+                          {paletaEncontrada.tipo_paleta === 'PUCHO' && (paletaEncontrada.unidades_sueltas ?? 0) > 0 && (
+                            <span className="mp-sub">y {paletaEncontrada.unidades_sueltas} u sueltas</span>
+                          )}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Unidades</dt>
+                        <dd>{paletaEncontrada.cantidad_actual.toLocaleString('es-PE')}</dd>
+                      </div>
+                      <div>
+                        <dt>Dónde está</dt>
+                        <dd>{ubicacionActual ?? 'Sin ubicar'}</dd>
+                      </div>
+                    </dl>
+                    {yaEstaAqui ? (
+                      <p className="mi-alert is-success">Esta paleta ya está en esta ubicación.</p>
+                    ) : isAssignBlocked ? (
+                      <p className="mi-alert is-danger" role="alert">
+                        Es maquinaria que solo se guarda en zona de campo. Ubícala en campo.
+                      </p>
+                    ) : (
+                      ubicacionActual && (
+                        <p className="pf-note">
+                          Se mueve de {ubicacionActual === 'Zona de campo' ? 'la zona de campo' : ubicacionActual} a{' '}
+                          {isTargetCampo ? 'la zona de campo' : targetCell.codigo_ubicacion}.
+                        </p>
                       )
-                    })}
-                  </select>
-                </div>
-              ) : (
-                <>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--color-brand-deep-text)', marginBottom: '4px' }}>
-                      Producto
-                    </label>
-                    <select
-                      value={newProdId}
-                      onChange={(e) => setNewProdId(e.target.value)}
-                      style={{ width: '100%', padding: '8px', border: '1px solid var(--color-border)', borderRadius: '4px' }}
-                    >
-                      {products.map((p) => {
-                        const isSerial = p.modo_manejo === 'SERIALIZADO'
-                        const ubic = p.ubicacion_permitida || (isSerial ? 'CAMPO' : 'AMBAS')
-                        const isRestrictedForRack = isTargetRack && isSerial && ubic === 'CAMPO'
-
-                        return (
-                          <option
-                            key={p.id_producto}
-                            value={p.id_producto}
-                            disabled={isRestrictedForRack}
-                          >
-                            {p.sku} — {p.nombre}
-                            {isRestrictedForRack
-                              ? ' [Solo Zona Campo - Maquinaria]'
-                              : isSerial
-                              ? ' [Serializado unitario]'
-                              : ' [Paletizado estándar]'}
-                          </option>
-                        )
-                      })}
-                    </select>
+                    )}
                   </div>
+                )}
+              </div>
 
-                  <div style={{ marginBottom: '12px' }}>
-                    <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--color-brand-deep-text)', marginBottom: '4px' }}>
-                      Código de la Paleta (Tag RFID) <span style={{ color: 'var(--color-danger)' }}>*</span>
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={newUidTag}
-                      onChange={(e) => setNewUidTag(e.target.value.toUpperCase())}
-                      placeholder="Ej. ALMPRI00001"
-                      style={{ width: '100%', padding: '8px', border: '1px solid var(--color-border)', borderRadius: '4px', fontFamily: 'monospace', fontWeight: 700 }}
-                    />
-                  </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--color-brand-deep-text)', marginBottom: '4px' }}>
-                        Tipo
-                      </label>
-                      <select
-                        value={newTipo}
-                        onChange={(e) => setNewTipo(e.target.value as any)}
-                        style={{ width: '100%', padding: '8px', border: '1px solid var(--color-border)', borderRadius: '4px' }}
-                      >
-                        <option value="COMPLETO">Paleta completa</option>
-                        <option value="PUCHO">Caja suelta (pucho)</option>
-                      </select>
+              {/* Atajos para cuando no hay lector: tocar una paleta llena el tag */}
+              {[
+                { titulo: 'Sin ubicar', lista: unassignedPallets },
+                ...(isTargetRack ? [{ titulo: 'En zona de campo', lista: campoPallets }] : [])
+              ]
+                .filter((g) => g.lista.length > 0)
+                .map((g) => (
+                  <fieldset key={g.titulo} className="fx-group">
+                    <legend>
+                      {g.titulo} ({g.lista.length})
+                    </legend>
+                    <div className="fx-tokens">
+                      {g.lista.slice(0, 12).map((p) => (
+                        <button
+                          key={p.id_etiqueta}
+                          type="button"
+                          className="fx-token ub-chip"
+                          aria-pressed={paletaEncontrada?.id_etiqueta === p.id_etiqueta}
+                          onClick={() => {
+                            setTagInput(p.uid_tag)
+                            setAssignError(null)
+                          }}
+                        >
+                          {p.uid_tag}
+                          <span className="ub-chip-sub">
+                            {p.producto?.sku}
+                            {p.tipo_paleta === 'PUCHO' ? ', pucho' : ''}
+                          </span>
+                        </button>
+                      ))}
                     </div>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--color-brand-deep-text)', marginBottom: '4px' }}>
-                        Bultos / Cajas
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        value={newPaquetes}
-                        onChange={(e) => setNewPaquetes(e.target.value)}
-                        style={{ width: '100%', padding: '8px', border: '1px solid var(--color-border)', borderRadius: '4px' }}
-                      />
-                    </div>
-                  </div>
-                </>
+                    {g.lista.length > 12 && (
+                      <span className="us-help">Y {g.lista.length - 12} más: escribe su tag para encontrarla.</span>
+                    )}
+                  </fieldset>
+                ))}
+
+              {assignError && (
+                <p className="mi-alert is-danger" role="alert">
+                  {assignError}
+                </p>
               )}
 
-              {/* Mensaje de Restricción Operativa Drive-In vs Zona Campo */}
-              {isAssignBlocked && (
-                <div
-                  style={{
-                    backgroundColor: 'rgba(179, 64, 42, 0.08)',
-                    border: '1px solid var(--color-danger)',
-                    borderRadius: '6px',
-                    padding: '12px 14px',
-                    color: 'var(--color-danger)',
-                    fontSize: '13px',
-                    lineHeight: '1.45'
-                  }}
-                >
-                  <strong style={{ display: 'block', marginBottom: '4px' }}>
-                    Restricción operativa: ubicación no permitida
-                  </strong>
-                  <span>
-                    El producto seleccionado pertenece al modo <strong>Serializado unitario</strong> (maquinaria o equipos sobredimensionados) y está restringido a <strong>Zona Campo</strong>. No puede alojarse en celdas de altura en el rack Drive-In.
-                  </span>
-                  <div style={{ marginTop: '8px', fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                    <em>Regla de asignación:</em> Los productos de <strong>Paletizado estándar</strong> pueden alojarse tanto en celdas de rack como en Zona Campo. Las unidades serializadas exclusivas de campo solo pueden ubicarse en la <strong>Zona Campo</strong>.
-                  </div>
-                </div>
-              )}
-
-              {/* Mensaje de Contexto para Zona Campo */}
-              {isTargetCampo && !isAssignBlocked && (
-                <div
-                  style={{
-                    backgroundColor: 'var(--color-brand-soft)',
-                    border: '1px solid var(--color-border)',
-                    borderRadius: '6px',
-                    padding: '10px 14px',
-                    color: 'var(--color-brand-deep-text)',
-                    fontSize: '12.5px'
-                  }}
-                >
-                  <strong>Zona Campo (Piso libre):</strong> Admite tanto maquinaria serializada sobredimensionada como paletas de estiba estándar.
-                </div>
-              )}
-
-              <div className="modal-actions" style={{ justifyContent: 'flex-end', gap: '10px', marginTop: '8px' }}>
-                <button
-                  type="button"
-                  className="action-button secondary"
-                  onClick={() => setShowAssignModal(false)}
-                  disabled={savingAssign}
-                >
+              <div className="mc-form-actions">
+                <button type="button" className="button secondary" onClick={() => setShowAssignModal(false)} disabled={savingAssign}>
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="action-button primary"
-                  disabled={savingAssign || isAssignBlocked}
-                  style={isAssignBlocked ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
+                  className="button"
+                  disabled={savingAssign || !paletaEncontrada || isAssignBlocked || yaEstaAqui}
                 >
-                  {savingAssign ? 'Asignando…' : 'Aceptar y asignar'}
+                  {savingAssign
+                    ? 'Guardando…'
+                    : !paletaEncontrada
+                      ? 'Escanea una paleta'
+                      : ubicacionActual && !yaEstaAqui
+                        ? `Mover ${paletaEncontrada.uid_tag} aquí`
+                        : `Ubicar ${paletaEncontrada.uid_tag}`}
                 </button>
               </div>
             </form>
@@ -1657,6 +1132,25 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
         </div>
       )}
 
-    </div>
+      {/* Confirmación */}
+      {confirm && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="loc-confirm-title">
+          <div className="modal-window confirm-dialog">
+            <h2 id="loc-confirm-title" className="confirm-title">
+              {confirm.title}
+            </h2>
+            <p className="confirm-text">{confirm.text}</p>
+            <div className="confirm-actions">
+              <button type="button" className="button secondary" onClick={() => setConfirm(null)} disabled={confirmBusy}>
+                Cancelar
+              </button>
+              <button type="button" className="button danger" onClick={() => void runConfirm()} disabled={confirmBusy}>
+                {confirmBusy ? 'Guardando…' : confirm.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
   )
 }

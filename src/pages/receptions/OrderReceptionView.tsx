@@ -1,8 +1,9 @@
-import { useState, useMemo } from 'react'
-import type { ImportOrder, OrderReceptionState } from '../../types/receptions'
+import { useMemo, useState } from 'react'
 import type { WarehouseOption } from '../../services/receptionService'
-import type { ContainerRecord } from '../../types/containers'
 import type { OrderPackingPlan } from '../../services/packingListService'
+import type { ContainerRecord } from '../../types/containers'
+import type { ImportOrder, OrderReceptionState } from '../../types/receptions'
+import { projectionService } from '../../services/projectionService'
 
 interface Props {
   order: ImportOrder
@@ -14,6 +15,13 @@ interface Props {
   onSelectProduct: (productId: number) => void
   onGoToLiquidation: () => void
   onBack: () => void
+}
+
+const num = (n: number) => n.toLocaleString('es-PE')
+
+const fechaCorta = (f: string) => {
+  const d = new Date(f.length <= 10 ? `${f}T00:00:00` : f)
+  return Number.isNaN(d.getTime()) ? f : d.toLocaleDateString('es-PE', { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
 export function OrderReceptionView({
@@ -31,610 +39,342 @@ export function OrderReceptionView({
     receptionState.id_contenedor_seleccionado
       ? String(receptionState.id_contenedor_seleccionado)
       : activeContainers.length > 0
-      ? String(activeContainers[0].id_contenedor)
-      : ''
+        ? String(activeContainers[0].id_contenedor)
+        : ''
   )
   const [isChangingContainer, setIsChangingContainer] = useState(false)
+  const [abriendoOc, setAbriendoOc] = useState(false)
+  const [ocError, setOcError] = useState<string | null>(null)
 
-  // Guardar contenedor seleccionado
+  // Abre la foto o PDF de la OC del ERP para compararla con la mercadería
+  const verOcErp = async () => {
+    if (!order.oc_erp_path) return
+    setAbriendoOc(true)
+    setOcError(null)
+    const url = await projectionService.getOcErpUrl(order.oc_erp_path)
+    setAbriendoOc(false)
+    if (url) window.open(url, '_blank', 'noopener')
+    else setOcError('No se pudo abrir la orden de compra. Revisa que tu rol pueda verla.')
+  }
+
   const handleConfirmContainer = () => {
-    if (!selectedContId) return
     const cont = activeContainers.find((c) => String(c.id_contenedor) === selectedContId)
     if (!cont) return
     onSaveContainer(cont.id_contenedor, cont.numero_contenedor, cont.placa_camion)
     setIsChangingContainer(false)
   }
 
-  // Progreso por producto calculado desde paletas_recibidas
+  // Avance por producto según las paletas registradas
   const productStats = useMemo(() => {
-    const map = new Map<
-      number,
-      {
-        receivedUnits: number
-        receivedBoxes: number
-        receivedPallets: number
-      }
-    >()
-
+    const map = new Map<number, { unidades: number; cajas: number; paletas: number }>()
     for (const pal of receptionState.paletas_recibidas) {
-      const prev = map.get(pal.id_producto) || { receivedUnits: 0, receivedBoxes: 0, receivedPallets: 0 }
+      const prev = map.get(pal.id_producto) ?? { unidades: 0, cajas: 0, paletas: 0 }
       map.set(pal.id_producto, {
-        receivedUnits: prev.receivedUnits + pal.unidades,
-        receivedBoxes: prev.receivedBoxes + pal.cajas,
-        receivedPallets: prev.receivedPallets + 1
+        unidades: prev.unidades + pal.unidades,
+        cajas: prev.cajas + pal.cajas,
+        paletas: prev.paletas + 1
       })
     }
     return map
   }, [receptionState.paletas_recibidas])
 
-  // Desglose teórico por producto desde packingPlan
+  // Lo que debería llegar según el plan de paletizado
   const planMap = useMemo(() => {
-    const map = new Map<number, { cajas_totales: number; paletas_completas: number; cajas_pucho: number }>()
-    if (packingPlan?.productos) {
-      for (const p of packingPlan.productos) {
-        map.set(p.id_producto, {
-          cajas_totales: p.cajas_totales,
-          paletas_completas: p.paletas_completas,
-          cajas_pucho: p.cajas_pucho
-        })
-      }
+    const map = new Map<number, { cajas: number; paletas: number }>()
+    for (const p of packingPlan?.productos ?? []) {
+      map.set(p.id_producto, { cajas: p.cajas_totales, paletas: p.paletas_completas + (p.cajas_pucho > 0 ? 1 : 0) })
     }
     return map
   }, [packingPlan])
 
-  const isOrderLiquidated = order.estado === 'RECIBIDA' || receptionState.estado_recepcion === 'LIQUIDADA'
-  const isContainerLocked = !receptionState.contenedor_confirmado || isChangingContainer
-  const totalPalletsScanned = receptionState.paletas_recibidas.length
+  const lineas = order.detalles ?? []
+  const liquidada = order.estado === 'RECIBIDA' || receptionState.estado_recepcion === 'LIQUIDADA'
+  const contenedorListo = receptionState.contenedor_confirmado && !isChangingContainer
+  const bloqueado = !liquidada && !contenedorListo
+  const paletasRegistradas = receptionState.paletas_recibidas.length
+  // Las órdenes recibidas antes de la migración 202611190002 no tienen paletas ligadas en la base.
+  const sinRegistroLocal = liquidada && paletasRegistradas === 0 && !receptionState.contenedor_confirmado
+
+  const totales = lineas.reduce(
+    (acc, d) => {
+      const pedidas = Number(d.cantidad_pedida) || 0
+      const recibidas = productStats.get(d.id_producto)?.unidades ?? 0
+      acc.pedidas += pedidas
+      acc.recibidas += recibidas
+      acc.paletasPrevistas += planMap.get(d.id_producto)?.paletas ?? 0
+      if (pedidas > 0 && recibidas >= pedidas) acc.completos += 1
+      return acc
+    },
+    { pedidas: 0, recibidas: 0, paletasPrevistas: 0, completos: 0 }
+  )
+  const pctTotal = totales.pedidas > 0 ? Math.min(100, Math.round((totales.recibidas / totales.pedidas) * 100)) : 0
+
+  const estado = liquidada
+    ? { label: 'Recibida y liquidada', tone: 'is-success' }
+    : paletasRegistradas > 0
+      ? { label: 'Descarga en curso', tone: 'is-brand' }
+      : order.estado === 'TRANSITO'
+        ? { label: 'En tránsito', tone: 'is-warning' }
+        : { label: 'Borrador', tone: '' }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      {/* 1. Barra Superior de Navegación y Título */}
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '12px',
-          paddingBottom: '16px',
-          borderBottom: '1px solid var(--color-border)'
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <button
-            type="button"
-            className="button secondary"
-            onClick={onBack}
-            style={{ fontSize: '13px', padding: '6px 12px' }}
-          >
-            ← Volver a la lista de órdenes
-          </button>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <h1 className="page-title" style={{ margin: 0, fontSize: '22px', color: 'var(--color-brand-deep-text)' }}>
-                Recepción de orden: {order.numero_orden}
-              </h1>
-              <span
-                style={{
-                  background:
-                    isOrderLiquidated
-                      ? '#EAF5ED'
-                      : order.estado === 'TRANSITO'
-                      ? '#FDF6EC'
-                      : 'var(--color-canvas)',
-                  color:
-                    isOrderLiquidated
-                      ? 'var(--color-success)'
-                      : order.estado === 'TRANSITO'
-                      ? 'var(--color-warning)'
-                      : 'var(--color-text-secondary)',
-                  padding: '3px 8px',
-                  borderRadius: '4px',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  border: '1px solid var(--color-border)'
-                }}
-              >
-                {isOrderLiquidated
-                  ? 'Recibida y liquidada'
-                  : order.estado === 'TRANSITO'
-                  ? 'En tránsito / Descarga activa'
-                  : 'Borrador'}
-              </span>
-            </div>
-            <p className="muted" style={{ margin: '2px 0 0 0', fontSize: '13px' }}>
-              {isOrderLiquidated
-                ? 'Esta orden fue liquidada formalmente. Consulta el resumen de cumplimiento y paletas por SKU.'
-                : 'Verifica el contenedor en patio y recepciona las paletas producto por producto.'}
-            </p>
-          </div>
+    <section className="rc-order" aria-labelledby="rc-order-title">
+      <button type="button" className="link-back" onClick={onBack}>
+        Volver a la lista de órdenes
+      </button>
+
+      <header className="page-head">
+        <div>
+          <h1 id="rc-order-title" className="page-title">
+            Orden {order.numero_orden}
+          </h1>
+          <ul className="pf-meta">
+            <li>
+              <span className={`pf-level ${estado.tone}`}>{estado.label}</span>
+            </li>
+            <li>{order.proveedor?.nombre || order.proveedor?.razon_social || 'Sin proveedor'}</li>
+            <li>Emitida el {fechaCorta(order.fecha_emision)}</li>
+            <li>
+              {order.numero_oc_erp ? (
+                <>
+                  OC del ERP {order.numero_oc_erp}
+                  {order.oc_erp_path && (
+                    <>
+                      {' '}
+                      <button type="button" className="link-button" onClick={() => void verOcErp()} disabled={abriendoOc}>
+                        {abriendoOc ? 'Abriendo…' : 'Ver foto'}
+                      </button>
+                    </>
+                  )}
+                </>
+              ) : (
+                <span className="loc-warn">Sin OC del ERP</span>
+              )}
+            </li>
+            <li>
+              Recibe {warehouse?.nombre ?? 'el almacén'}
+              {warehouse?.prefijo_rfid ? `, tags ${warehouse.prefijo_rfid}` : ''}
+            </li>
+          </ul>
         </div>
+        <div className="page-head-actions">
+          {liquidada ? (
+            <button type="button" className="button secondary" onClick={onGoToLiquidation}>
+              Ver acta de liquidación
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`button${paletasRegistradas === 0 ? ' secondary' : ''}`}
+              onClick={onGoToLiquidation}
+              disabled={paletasRegistradas === 0}
+              title={paletasRegistradas === 0 ? 'Registra al menos una paleta para liquidar' : undefined}
+            >
+              Liquidar orden
+            </button>
+          )}
+        </div>
+      </header>
 
-        {/* Botón de Liquidación Rápida si la orden no está liquidada */}
-        {!isOrderLiquidated && (
-          <button
-            type="button"
-            className="button primary"
-            onClick={onGoToLiquidation}
-            disabled={totalPalletsScanned === 0}
-            title={totalPalletsScanned === 0 ? 'Recepciona al menos una paleta antes de liquidar' : 'Finalizar y liquidar recepción'}
-            style={{
-              background: totalPalletsScanned > 0 ? 'var(--color-brand-deep)' : undefined,
-              borderColor: totalPalletsScanned > 0 ? 'var(--color-brand-deep)' : undefined,
-              fontWeight: 600
-            }}
-          >
-            Finalizar y liquidar recepción de la orden
+      {ocError && (
+        <div className="notice-bar is-danger" role="alert">
+          <span>{ocError}</span>
+          <button type="button" className="notice-bar-close" onClick={() => setOcError(null)}>
+            Cerrar
           </button>
-        )}
-
-        {/* Botón para ver dictamen si ya está liquidada */}
-        {isOrderLiquidated && (
-          <button
-            type="button"
-            className="button secondary"
-            onClick={onGoToLiquidation}
-            style={{ fontWeight: 600, fontSize: '13px' }}
-          >
-            Ver acta de liquidación
-          </button>
-        )}
-      </div>
-
-      {/* Banner Informativo de Orden Liquidada */}
-      {isOrderLiquidated && (
-        <div
-          style={{
-            padding: '12px 18px',
-            borderRadius: '8px',
-            background: '#EAF5ED',
-            border: '1px solid var(--color-success)',
-            color: 'var(--color-text-primary)',
-            fontSize: '13px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '8px'
-          }}
-        >
-          <div>
-            <strong style={{ color: 'var(--color-success)' }}>✓ Orden cerrada y liquidada:</strong> Esta orden fue completada y liquidada{receptionState.fecha_liquidacion ? ` el ${receptionState.fecha_liquidacion}` : ''}. La información se encuentra en modo solo lectura para fines de consulta y trazabilidad contable.
-          </div>
         </div>
       )}
 
-      {/* 2. Tarjeta de Metadatos de la Orden */}
-      <div
-        className="panel"
-        style={{
-          padding: '16px 20px',
-          background: 'var(--color-surface)',
-          border: '1px solid var(--color-border)',
-          borderRadius: '8px'
-        }}
-      >
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
-          <div>
-            <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-              Sede destino
-            </span>
-            <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-text-primary)', marginTop: '2px' }}>
-              [{warehouse?.prefijo_rfid || 'IMP'}] {warehouse?.nombre || 'Almacén Principal'}
-            </div>
-          </div>
-          <div>
-            <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-              Proveedor
-            </span>
-            <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-text-primary)', marginTop: '2px' }}>
-              {order.proveedor?.nombre || order.proveedor?.razon_social || 'Proveedor genérico'}
-            </div>
-          </div>
-          <div>
-            <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-              Fecha de emisión
-            </span>
-            <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-text-primary)', marginTop: '2px' }}>
-              {order.fecha_emision}
-            </div>
-          </div>
-          <div>
-            <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-              Tipo de contenedor proyectado
-            </span>
-            <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-brand)', marginTop: '2px' }}>
-              {order.tipo_contenedor || '40FT'}
-            </div>
-          </div>
+      {sinRegistroLocal && (
+        <p className="mi-alert is-warning" role="status">
+          Esta orden se recibió antes de que cada paleta quedara ligada a su orden, así que aquí no aparece el
+          detalle. Para ver lo que entró, consulta Inventario o el historial de Movimientos.
+        </p>
+      )}
+
+      {liquidada && !sinRegistroLocal && (
+        <div className="notice-bar is-success" role="status">
+          <span>
+            Orden liquidada{receptionState.fecha_liquidacion ? ` el ${receptionState.fecha_liquidacion}` : ''}
+            {receptionState.dictamen ? ` con dictamen ${receptionState.dictamen.toLowerCase()}` : ''}. Solo se puede
+            consultar.
+          </span>
         </div>
-      </div>
+      )}
 
-      {/* 3. Tarjeta de Compuerta de Contenedor en Patio (MOD-07) */}
-      <div
-        className="panel"
-        style={{
-          padding: '18px 20px',
-          background: receptionState.contenedor_confirmado && !isChangingContainer ? 'var(--color-surface)' : '#FFFBF0',
-          border: `1px solid ${receptionState.contenedor_confirmado && !isChangingContainer ? 'var(--color-border)' : 'var(--color-warning)'}`,
-          borderRadius: '8px'
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <strong style={{ fontSize: '15px', color: 'var(--color-brand-deep-text)' }}>
-                Contenedor en patio (MOD-07)
-              </strong>
-              {receptionState.contenedor_confirmado && !isChangingContainer ? (
-                <span
-                  style={{
-                    background: '#EAF5ED',
-                    color: 'var(--color-success)',
-                    fontSize: '11px',
-                    fontWeight: 600,
-                    padding: '2px 8px',
-                    borderRadius: '4px',
-                    border: '1px solid #D1EBD7'
-                  }}
-                >
-                  ✓ Contenedor fijado para la recepción
-                </span>
-              ) : (
-                <span
-                  style={{
-                    background: '#FDF6EC',
-                    color: 'var(--color-warning)',
-                    fontSize: '11px',
-                    fontWeight: 600,
-                    padding: '2px 8px',
-                    borderRadius: '4px',
-                    border: '1px solid #F5E0C2'
-                  }}
-                >
-                  ⚠ Requerido para habilitar descarga
-                </span>
-              )}
-            </div>
-            <p className="muted" style={{ margin: '4px 0 0 0', fontSize: '13px' }}>
-              {receptionState.contenedor_confirmado && !isChangingContainer
-                ? 'El contenedor activo ha sido vinculado. Todas las paletas recepcionadas quedarán registradas con este contenedor.'
-                : 'Selecciona el contenedor que ha arribado a garita y presiona "Guardar contenedor" para comenzar a recepcionar productos.'}
-            </p>
-          </div>
+      {/* Avance */}
+      <dl className="kpi-strip" aria-label="Avance de la recepción">
+        <div className="kpi">
+          <dt className="kpi-label">Unidades recibidas</dt>
+          <dd className="kpi-value">{sinRegistroLocal ? 'Sin dato' : `${pctTotal} %`}</dd>
+          {!sinRegistroLocal && (
+            <dd className="kpi-meter" aria-hidden="true">
+              <span className={`kpi-meter-fill${pctTotal === 100 ? ' is-success' : ''}`} style={{ width: `${pctTotal}%` }} />
+            </dd>
+          )}
+          <dd className="kpi-context">
+            {sinRegistroLocal ? `Pedidas: ${num(totales.pedidas)}` : `${num(totales.recibidas)} de ${num(totales.pedidas)}`}
+          </dd>
+        </div>
+        <div className="kpi">
+          <dt className="kpi-label">Paletas registradas</dt>
+          <dd className="kpi-value">{sinRegistroLocal ? 'Sin dato' : num(paletasRegistradas)}</dd>
+          <dd className="kpi-context">
+            {totales.paletasPrevistas > 0 ? `De ${num(totales.paletasPrevistas)} previstas` : 'Sin plan de paletizado'}
+          </dd>
+        </div>
+        <div className="kpi">
+          <dt className="kpi-label">Productos completos</dt>
+          <dd className="kpi-value">{sinRegistroLocal ? 'Sin dato' : `${totales.completos} de ${lineas.length}`}</dd>
+          <dd className="kpi-context">Recibidos al 100 %</dd>
+        </div>
+        <div className="kpi">
+          <dt className="kpi-label">Contenedor</dt>
+          <dd className={`kpi-value${contenedorListo ? '' : ' rc-kpi-missing'}`}>
+            {contenedorListo ? receptionState.numero_contenedor_seleccionado : sinRegistroLocal ? 'Sin registro' : 'Sin vincular'}
+          </dd>
+          <dd className="kpi-context">
+            {contenedorListo
+              ? receptionState.placa_camion_seleccionado
+                ? `Camión ${receptionState.placa_camion_seleccionado}`
+                : 'Vinculado'
+              : `Proyectado ${order.tipo_contenedor ?? 'sin definir'}`}
+          </dd>
+        </div>
+      </dl>
 
-          {!isOrderLiquidated && receptionState.contenedor_confirmado && !isChangingContainer && order.estado !== 'RECIBIDA' && (
-            <button
-              type="button"
-              className="button secondary button-sm"
-              onClick={() => setIsChangingContainer(true)}
-              style={{ fontSize: '12px' }}
-            >
+      {/* Paso 1: contenedor */}
+      <section className={`mi-step${contenedorListo ? '' : ' rc-step-pending'}`} aria-labelledby="rc-step-1">
+        <div className="mi-step-head">
+          <h2 id="rc-step-1" className="mi-step-title">
+            <span className="mi-step-num" aria-hidden="true">1</span>
+            Contenedor que se descarga
+          </h2>
+          {!liquidada && contenedorListo && (
+            <button type="button" className="btn-detail" onClick={() => setIsChangingContainer(true)}>
               Cambiar contenedor
             </button>
           )}
         </div>
 
-        {/* Vista fija cuando ya está confirmado */}
-        {receptionState.contenedor_confirmado && !isChangingContainer ? (
-          <div
-            style={{
-              marginTop: '14px',
-              padding: '12px 16px',
-              background: 'var(--color-canvas)',
-              borderRadius: '6px',
-              display: 'flex',
-              gap: '24px',
-              flexWrap: 'wrap',
-              border: '1px solid var(--color-border)'
-            }}
-          >
-            <div>
-              <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: 600 }}>N° Contenedor:</span>
-              <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--color-brand-deep-text)' }}>
-                {receptionState.numero_contenedor_seleccionado}
-              </div>
-            </div>
-            {receptionState.placa_camion_seleccionado && (
-              <div>
-                <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: 600 }}>Placa del camión:</span>
-                <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-text-primary)' }}>
-                  {receptionState.placa_camion_seleccionado}
-                </div>
-              </div>
-            )}
-            <div>
-              <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: 600 }}>Paletas ingresadas:</span>
-              <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-brand)' }}>
-                {totalPalletsScanned} paleta(s)
-              </div>
-            </div>
-            <div>
-              <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: 600 }}>Estado:</span>
-              <div style={{ fontSize: '14px', fontWeight: 600, color: isOrderLiquidated ? 'var(--color-success)' : 'var(--color-brand)' }}>
-                {isOrderLiquidated ? 'Descargado en Operaciones' : 'En descarga activa'}
-              </div>
-            </div>
-          </div>
+        {sinRegistroLocal ? (
+          <p className="rc-step-text">Sin registro del contenedor.</p>
+        ) : contenedorListo ? (
+          <p className="rc-step-text">
+            <strong>{receptionState.numero_contenedor_seleccionado}</strong>
+            {receptionState.placa_camion_seleccionado ? `, camión ${receptionState.placa_camion_seleccionado}` : ''}. Todas
+            las paletas que registres quedan asociadas a este contenedor.
+          </p>
+        ) : activeContainers.length === 0 ? (
+          <p className="mi-alert is-warning">
+            No hay contenedores en el patio. Registra la llegada del camión en Contenedores para poder descargar.
+          </p>
         ) : (
-          /* Formulario de selección y confirmación de contenedor */
-          <div style={{ marginTop: '14px' }}>
-            {activeContainers.length === 0 ? (
-              <div
-                style={{
-                  padding: '12px 16px',
-                  background: '#FDF2F0',
-                  borderRadius: '6px',
-                  border: '1px solid var(--color-danger)',
-                  color: 'var(--color-danger)',
-                  fontSize: '13px'
-                }}
+          <>
+            <p className="rc-step-text">Elige el contenedor que está en el patio para habilitar el registro de paletas.</p>
+            <div className="rc-container-pick">
+              <select
+                className="mp-select"
+                value={selectedContId}
+                onChange={(e) => setSelectedContId(e.target.value)}
+                aria-label="Contenedor en el patio"
               >
-                No hay contenedores registrados en patio actualmente (MOD-07). Debes registrar la llegada del camión en garita primero para poder recepcionarlo.
-              </div>
-            ) : (
-              <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-                <select
-                  value={selectedContId}
-                  onChange={(e) => setSelectedContId(e.target.value)}
-                  style={{
-                    padding: '8px 12px',
-                    fontSize: '13px',
-                    borderRadius: '6px',
-                    border: '1px solid var(--color-border)',
-                    background: 'var(--color-surface)',
-                    minWidth: '360px',
-                    fontWeight: 500
-                  }}
-                >
-                  <option value="">-- Seleccionar contenedor en patio --</option>
-                  {activeContainers.map((c) => (
-                    <option key={c.id_contenedor} value={String(c.id_contenedor)}>
-                      {c.numero_contenedor} · Placa: {c.placa_camion} · Conductor: {c.nombre_conductor || 'No asignado'} ({c.estado})
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  className="button primary"
-                  onClick={handleConfirmContainer}
-                  disabled={!selectedContId}
-                  style={{ fontWeight: 600, padding: '8px 18px' }}
-                >
-                  Guardar contenedor
+                <option value="">Elige un contenedor</option>
+                {activeContainers.map((c) => (
+                  <option key={c.id_contenedor} value={String(c.id_contenedor)}>
+                    {c.numero_contenedor}, camión {c.placa_camion}
+                    {c.nombre_conductor ? `, ${c.nombre_conductor}` : ''}
+                  </option>
+                ))}
+              </select>
+              <button type="button" className="button" onClick={handleConfirmContainer} disabled={!selectedContId}>
+                Vincular contenedor
+              </button>
+              {isChangingContainer && (
+                <button type="button" className="button secondary" onClick={() => setIsChangingContainer(false)}>
+                  Cancelar
                 </button>
-
-                {isChangingContainer && (
-                  <button
-                    type="button"
-                    className="button secondary"
-                    onClick={() => setIsChangingContainer(false)}
-                  >
-                    Cancelar
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* 4. Tabla de Productos Proyectados de la Orden */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-          <div>
-            <h2 className="section-title" style={{ margin: 0, fontSize: '18px', color: 'var(--color-brand-deep-text)' }}>
-              Productos de la orden (Proyección y avance físico)
-            </h2>
-            <p className="muted" style={{ margin: '2px 0 0 0', fontSize: '13px' }}>
-              {isOrderLiquidated
-                ? 'Consulta el cumplimiento proyectado vs recepcionado y las paletas ingresadas para cada SKU.'
-                : 'Selecciona un producto para asignar los códigos de paleta reservados en el Packing List.'}
-            </p>
-          </div>
-        </div>
-
-        {/* Banner de bloqueo si el contenedor no está confirmado y no está liquidada */}
-        {!isOrderLiquidated && isContainerLocked && (
-          <div
-            style={{
-              padding: '12px 16px',
-              borderRadius: '6px',
-              background: '#FDF6EC',
-              border: '1px solid var(--color-warning)',
-              color: 'var(--color-warning)',
-              fontSize: '13px',
-              fontWeight: 500
-            }}
-          >
-            🔒 Recepción de productos bloqueada: Guarda y confirma el contenedor arriba para habilitar la carga de paletas.
-          </div>
-        )}
-
-        <div className="table-wrap" style={{ margin: 0, opacity: (!isOrderLiquidated && isContainerLocked) ? 0.6 : 1, transition: 'opacity 0.2s ease' }}>
-          <table>
-            <thead>
-              <tr>
-                <th style={{ width: '40px' }}>#</th>
-                <th>SKU</th>
-                <th>Nombre del producto</th>
-                <th style={{ textAlign: 'right' }}>Cantidad proyectada</th>
-                <th style={{ textAlign: 'right' }}>Recepcionado físicamente</th>
-                <th style={{ width: '180px' }}>Avance (%)</th>
-                <th>Paletas registradas</th>
-                <th>Estado</th>
-                <th style={{ textAlign: 'center' }}>Acción</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(!order.detalles || order.detalles.length === 0) ? (
-                <tr>
-                  <td colSpan={9} style={{ textAlign: 'center', padding: '32px', color: 'var(--color-text-secondary)' }}>
-                    Esta orden no cuenta con líneas de producto registradas.
-                  </td>
-                </tr>
-              ) : (
-                order.detalles.map((d, idx) => {
-                  const stats = productStats.get(d.id_producto) || { receivedUnits: 0, receivedBoxes: 0, receivedPallets: 0 }
-                  const planItem = planMap.get(d.id_producto)
-                  const projectedUnits = Number(d.cantidad_pedida) || 0
-                  const receivedUnits = stats.receivedUnits
-                  const pct = projectedUnits > 0 ? Math.min(100, Math.round((receivedUnits / projectedUnits) * 100)) : 0
-
-                  let statusText = 'Pendiente'
-                  let statusBg = 'var(--color-canvas)'
-                  let statusColor = 'var(--color-text-secondary)'
-                  if (receivedUnits >= projectedUnits && projectedUnits > 0) {
-                    statusText = receivedUnits > projectedUnits ? 'Excedente' : 'Completo'
-                    statusBg = '#EAF5ED'
-                    statusColor = 'var(--color-success)'
-                  } else if (receivedUnits > 0) {
-                    statusText = 'En curso'
-                    statusBg = 'var(--color-brand-soft)'
-                    statusColor = 'var(--color-brand)'
-                  }
-
-                  return (
-                    <tr key={d.id_detalle}>
-                      <td>{idx + 1}</td>
-                      <td>
-                        <strong style={{ color: 'var(--color-brand)' }}>{d.producto?.sku}</strong>
-                      </td>
-                      <td>
-                        <div style={{ fontWeight: 600, color: 'var(--color-text-primary)' }}>
-                          {d.producto?.nombre}
-                        </div>
-                        {d.producto?.regla_empaque && (
-                          <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                            {d.producto.regla_empaque.unidades_por_caja} unid/caja · {d.producto.regla_empaque.cajas_por_paleta} cajas/pal
-                          </div>
-                        )}
-                      </td>
-                      <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>
-                        {projectedUnits.toLocaleString('es-PE')} unid
-                        {planItem && (
-                          <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: 400 }}>
-                            ({planItem.cajas_totales} cajas)
-                          </div>
-                        )}
-                      </td>
-                      <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: 'var(--color-brand-deep-text)' }}>
-                        {receivedUnits.toLocaleString('es-PE')} unid
-                        <div style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: 400 }}>
-                          ({stats.receivedBoxes} cajas)
-                        </div>
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <div
-                            style={{
-                              flex: 1,
-                              height: '8px',
-                              background: 'var(--color-border)',
-                              borderRadius: '4px',
-                              overflow: 'hidden'
-                            }}
-                          >
-                            <div
-                              style={{
-                                width: `${pct}%`,
-                                height: '100%',
-                                background: pct === 100 ? 'var(--color-success)' : 'var(--color-brand)',
-                                transition: 'width 0.3s ease'
-                              }}
-                            />
-                          </div>
-                          <span style={{ fontSize: '12px', fontWeight: 600, minWidth: '36px', textAlign: 'right' }}>
-                            {pct}%
-                          </span>
-                        </div>
-                      </td>
-                      <td>
-                        <span style={{ fontWeight: 600 }}>{stats.receivedPallets} paleta(s)</span>
-                        {planItem && (
-                          <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                            {' '}de {planItem.paletas_completas + (planItem.cajas_pucho > 0 ? 1 : 0)} prev.
-                          </span>
-                        )}
-                      </td>
-                      <td>
-                        <span
-                          style={{
-                            background: statusBg,
-                            color: statusColor,
-                            padding: '3px 8px',
-                            borderRadius: '4px',
-                            fontSize: '11px',
-                            fontWeight: 600,
-                            whiteSpace: 'nowrap'
-                          }}
-                        >
-                          {statusText}
-                        </span>
-                      </td>
-                      <td style={{ textAlign: 'center' }}>
-                        <button
-                          type="button"
-                          className="button primary button-sm"
-                          disabled={!isOrderLiquidated && isContainerLocked}
-                          onClick={() => onSelectProduct(d.id_producto)}
-                          style={{
-                            padding: '6px 14px',
-                            fontSize: '12px',
-                            fontWeight: 600,
-                            background: isOrderLiquidated ? 'var(--color-surface)' : undefined,
-                            color: isOrderLiquidated ? 'var(--color-brand)' : undefined,
-                            borderColor: isOrderLiquidated ? 'var(--color-brand)' : undefined
-                          }}
-                        >
-                          {isOrderLiquidated ? 'Ver resumen' : 'Elegir'}
-                        </button>
-                      </td>
-                    </tr>
-                  )
-                })
               )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Resumen Final si la Orden ya está Liquidada */}
-        {isOrderLiquidated && (
-          <div
-            className="panel"
-            style={{
-              padding: '16px 20px',
-              borderRadius: '8px',
-              background: 'var(--color-brand-soft)',
-              border: '1px solid var(--color-border)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: '12px',
-              marginTop: '12px'
-            }}
-          >
-            <div>
-              <span style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-text-secondary)' }}>
-                Resumen de liquidación de la orden:
-              </span>
-              <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-brand-deep-text)', marginTop: '2px' }}>
-                Dictamen: {receptionState.dictamen || 'COMPLETA'} · {totalPalletsScanned} paleta(s) física(s) en almacén · {(receptionState.codigos_liberados?.length || 0)} códigos liberados
-              </div>
             </div>
-            <button
-              type="button"
-              className="button primary button-sm"
-              onClick={onGoToLiquidation}
-              style={{ fontWeight: 600, padding: '8px 18px', background: 'var(--color-brand-deep)', borderColor: 'var(--color-brand-deep)' }}
-            >
-              Ver acta completa de liquidación
-            </button>
-          </div>
+          </>
         )}
-      </div>
-    </div>
+      </section>
+
+      {/* Paso 2: productos */}
+      <section className="mi-step" aria-labelledby="rc-step-2">
+        <div className="mi-step-head">
+          <h2 id="rc-step-2" className="mi-step-title">
+            <span className="mi-step-num" aria-hidden="true">2</span>
+            {liquidada ? 'Lo que se recibió' : 'Registra las paletas de cada producto'}
+          </h2>
+        </div>
+        {bloqueado && <p className="rc-step-text">Vincula el contenedor en el paso 1 para empezar.</p>}
+
+        {lineas.length === 0 ? (
+          <p className="pf-empty">Esta orden no tiene productos.</p>
+        ) : (
+          <ul className={`rc-lines${bloqueado ? ' is-locked' : ''}`}>
+            {lineas.map((d) => {
+              const st = productStats.get(d.id_producto) ?? { unidades: 0, cajas: 0, paletas: 0 }
+              const plan = planMap.get(d.id_producto)
+              const pedidas = Number(d.cantidad_pedida) || 0
+              const pct = pedidas > 0 ? Math.min(100, Math.round((st.unidades / pedidas) * 100)) : 0
+              const estadoLinea = sinRegistroLocal
+                ? { label: 'Sin registro', tone: '' }
+                : pedidas > 0 && st.unidades > pedidas
+                  ? { label: 'Excedente', tone: 'is-warning' }
+                  : pedidas > 0 && st.unidades >= pedidas
+                    ? { label: 'Completo', tone: 'is-success' }
+                    : st.unidades > 0
+                      ? { label: 'En curso', tone: 'is-brand' }
+                      : { label: 'Pendiente', tone: '' }
+              const regla = d.producto?.regla_empaque
+              return (
+                <li key={d.id_detalle} className="rc-line">
+                  <div className="mc-row-body">
+                    <span className="mc-row-name">{d.producto?.nombre}</span>
+                    <span className="mc-row-desc">
+                      {d.producto?.sku}
+                      {regla ? `, ${regla.unidades_por_caja} u por caja, ${regla.cajas_por_paleta} cajas por paleta` : ''}
+                    </span>
+                  </div>
+
+                  <div className="rc-progress">
+                    <div className="rc-progress-top">
+                      <span>
+                        <strong>{num(st.unidades)}</strong> de {num(pedidas)} unidades
+                      </span>
+                      <span className={`pf-level ${estadoLinea.tone}`}>{estadoLinea.label}</span>
+                    </div>
+                    <span className="kpi-meter rc-meter" aria-hidden="true">
+                      <span
+                        className={`kpi-meter-fill${estadoLinea.tone === 'is-success' ? ' is-success' : estadoLinea.tone === 'is-warning' ? ' is-warning' : ''}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </span>
+                    <span className="mc-row-desc">
+                      {num(st.paletas)} {st.paletas === 1 ? 'paleta' : 'paletas'}
+                      {plan ? ` de ${num(plan.paletas)} previstas` : ''}, {num(st.cajas)}
+                      {plan ? ` de ${num(plan.cajas)}` : ''} cajas
+                    </span>
+                  </div>
+
+                  <div className="mc-row-actions">
+                    <button
+                      type="button"
+                      className="btn-detail"
+                      disabled={bloqueado || sinRegistroLocal}
+                      onClick={() => onSelectProduct(d.id_producto)}
+                    >
+                      {liquidada ? 'Ver paletas' : 'Registrar paletas'}
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </section>
+    </section>
   )
 }

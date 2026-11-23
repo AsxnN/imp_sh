@@ -41,6 +41,20 @@ const templates: Record<ImportTarget, { headers: string; example: string; ayuda:
   }
 }
 
+const REQUIRED: Record<ImportTarget, string[]> = {
+  categoria: ['nombre'],
+  producto: ['sku', 'nombre'],
+  proveedor: ['razon_social'],
+  regla_empaque: ['sku', 'unidades_por_empaque']
+}
+
+const TARGET_INFO: Record<ImportTarget, { label: string; text: string }> = {
+  producto: { label: 'Productos', text: 'SKU, nombre, categoría, costo y clasificación ABC.' },
+  regla_empaque: { label: 'Reglas de empaque', text: 'Unidades por empaque, empaques por fila y filas por paleta de cada SKU.' },
+  categoria: { label: 'Categorías', text: 'Nombre, descripción y modo de manejo.' },
+  proveedor: { label: 'Proveedores', text: 'Razón social, OTIF y tiempo de entrega.' }
+}
+
 /** Separa una línea CSV respetando comillas ("a, b",c). */
 function splitCsvLine(line: string): string[] {
   const out: string[] = []
@@ -66,12 +80,17 @@ export function DataImportSubView({ onRefreshAll, onError }: Props) {
   const [parsedRows, setParsedRows] = useState<Record<string, string>[]>([])
   const [importing, setImporting] = useState(false)
   const [resultMessage, setResultMessage] = useState<string | null>(null)
+  const [importErrors, setImportErrors] = useState<string[]>([])
+  const [lastResult, setLastResult] = useState<{ ok: number; fail: number } | null>(null)
+  const [fileName, setFileName] = useState<string | null>(null)
+  const [headers, setHeaders] = useState<string[]>([])
 
   function parseCSV(text: string) {
     const lines = text
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean)
+    setHeaders(lines.length ? splitCsvLine(lines[0]) : [])
     if (lines.length < 2) {
       setParsedRows([])
       return
@@ -93,6 +112,10 @@ export function DataImportSubView({ onRefreshAll, onError }: Props) {
   function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
+    setFileName(file.name)
+    setResultMessage(null)
+    setLastResult(null)
+    setImportErrors([])
 
     const reader = new FileReader()
     reader.onload = (event) => {
@@ -113,7 +136,10 @@ export function DataImportSubView({ onRefreshAll, onError }: Props) {
     const fullText = `${tmpl.headers}\n${tmpl.example}`
     setRawText(fullText)
     parseCSV(fullText)
+    setFileName(null)
     setResultMessage(null)
+    setLastResult(null)
+    setImportErrors([])
   }
 
   async function handleImport() {
@@ -125,6 +151,8 @@ export function DataImportSubView({ onRefreshAll, onError }: Props) {
     setImporting(true)
     onError(null)
     setResultMessage(null)
+    setLastResult(null)
+    setImportErrors([])
 
     let successCount = 0
     let errorCount = 0
@@ -288,120 +316,209 @@ export function DataImportSubView({ onRefreshAll, onError }: Props) {
         datos_nuevos: { exitosos: successCount, errores: errorCount }
       })
 
+      setLastResult({ ok: successCount, fail: errorCount })
+      setImportErrors(errors)
       setResultMessage(
-        `Importación finalizada: ${successCount} registros importados exitosamente.${
-          errorCount > 0 ? ` (${errorCount} con error)` : ''
-        }`
+        successCount > 0 ? `Se importaron ${successCount} ${successCount === 1 ? 'registro' : 'registros'}.` : null
       )
-      if (errors.length > 0) {
-        onError(errors.slice(0, 3).join(' | '))
-      }
 
       onRefreshAll()
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Error inesperado durante la importación.')
+      onError(err instanceof Error ? err.message : 'La importación se detuvo por un error inesperado.')
     } finally {
       setImporting(false)
     }
   }
 
+  function selectTarget(t: ImportTarget) {
+    setTarget(t)
+    setParsedRows([])
+    setHeaders([])
+    setRawText('')
+    setFileName(null)
+    setResultMessage(null)
+    setLastResult(null)
+    setImportErrors([])
+  }
+
+  function downloadTemplate() {
+    const tmpl = templates[target]
+    const blob = new Blob([`﻿${tmpl.headers}\n${tmpl.example}\n`], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `plantilla_${target}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const expected = templates[target].headers.split(',')
+  const required = REQUIRED[target]
+  const missingRequired = headers.length > 0 ? required.filter((h) => !headers.includes(h)) : []
+  const unknownColumns = headers.filter((h) => h && !expected.includes(h))
+  const canImport = parsedRows.length > 0 && missingRequired.length === 0 && !importing
+
   return (
-    <section className="panel master-section">
-      <h3>Importación CSV</h3>
-      <p className="muted">
-        Carga masiva de categorías, productos, proveedores y reglas de empaque desde un archivo CSV separado por comas.
-      </p>
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginTop: '16px' }}>
-        <label>
-          <strong>Catálogo de destino:</strong>
-          <select
-            value={target}
-            onChange={(e) => {
-              setTarget(e.target.value as ImportTarget)
-              setParsedRows([])
-              setRawText('')
-              setResultMessage(null)
-            }}
-          >
-            <option value="categoria">Categorías</option>
-            <option value="producto">Productos</option>
-            <option value="proveedor">Proveedores</option>
-            <option value="regla_empaque">Reglas de empaque</option>
-          </select>
-        </label>
-
-        <label>
-          <strong>Subir archivo (.csv):</strong>
-          <input type="file" accept=".csv,text/csv" onChange={handleFileChange} />
-        </label>
-
-        <div style={{ display: 'flex', alignItems: 'flex-end' }}>
-          <button className="button secondary" type="button" onClick={loadExample}>
-            Cargar plantilla de ejemplo
-          </button>
+    <section className="mi-view">
+      {/* Paso 1 */}
+      <section className="mi-step" aria-labelledby="mi-step-1">
+        <h2 id="mi-step-1" className="mi-step-title">
+          <span className="mi-step-num" aria-hidden="true">1</span>
+          Elige qué vas a importar
+        </h2>
+        <div className="mi-targets" role="radiogroup" aria-label="Catálogo de destino">
+          {(Object.keys(TARGET_INFO) as ImportTarget[]).map((t) => (
+            <label key={t} className={`mc-mode${target === t ? ' is-selected' : ''}`}>
+              <input type="radio" name="mi-target" checked={target === t} onChange={() => selectTarget(t)} />
+              <span className="mc-mode-title">{TARGET_INFO[t].label}</span>
+              <span className="mc-mode-text">{TARGET_INFO[t].text}</span>
+            </label>
+          ))}
         </div>
-      </div>
+      </section>
 
-      <p className="muted" style={{ margin: '12px 0 0', fontSize: '0.85rem' }}>
-        <strong>Columnas:</strong> <code>{templates[target].headers}</code>
-        <br />
-        {templates[target].ayuda}
-      </p>
+      {/* Paso 2 */}
+      <section className="mi-step" aria-labelledby="mi-step-2">
+        <h2 id="mi-step-2" className="mi-step-title">
+          <span className="mi-step-num" aria-hidden="true">2</span>
+          Carga el archivo o pega los datos
+        </h2>
 
-      <label style={{ display: 'grid', gap: '6px', marginTop: '16px', fontWeight: 700, fontSize: '0.85rem' }}>
-        Datos en texto plano CSV (puedes pegar datos directamente aquí):
-        <textarea
-          rows={6}
-          value={rawText}
-          onChange={(e) => handleTextChange(e.target.value)}
-          placeholder={`Encabezados requeridos: ${templates[target].headers}\nEjemplo:\n${templates[target].example}`}
-          style={{ fontFamily: 'monospace', fontSize: '0.83rem', border: '1px solid #b9c9bc', borderRadius: '8px', padding: '10px' }}
-        />
-      </label>
-
-      {resultMessage && (
-        <div className="notice" style={{ marginTop: '14px', background: '#edf7ef', borderColor: '#badfc4', color: '#17653f' }}>
-          ✓ {resultMessage}
+        <div className="mi-columns">
+          <span className="mi-columns-label">Columnas del archivo</span>
+          <ul className="mi-chips">
+            {expected.map((h) => {
+              const present = headers.includes(h)
+              const isReq = required.includes(h)
+              const state = headers.length === 0 ? '' : present ? ' is-ok' : isReq ? ' is-missing' : ''
+              return (
+                <li key={h} className={`mi-chip${state}`}>
+                  {h}
+                  {isReq && <span className="mi-chip-req">obligatoria</span>}
+                </li>
+              )
+            })}
+          </ul>
+          <p className="mp-hint">{templates[target].ayuda}</p>
         </div>
-      )}
 
-      {parsedRows.length > 0 && (
-        <div style={{ marginTop: '20px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-            <h4>Vista previa de filas a importar ({parsedRows.length} registros detectados)</h4>
-            <button className="button" disabled={importing} onClick={() => void handleImport()}>
-              {importing ? 'Importando en base de datos…' : `Validar e Importar (${parsedRows.length} filas)`}
+        <div className="mi-source">
+          <label className="mi-file">
+            <input type="file" accept=".csv,text/csv" onChange={handleFileChange} />
+            <span className="mi-file-title">{fileName ?? 'Elegir archivo CSV'}</span>
+            <span className="mi-file-text">
+              {fileName ? 'Haz clic para cambiarlo' : 'Separado por comas, con la fila de encabezados primero'}
+            </span>
+          </label>
+          <div className="mi-source-actions">
+            <button className="button secondary button-sm" type="button" onClick={downloadTemplate}>
+              Descargar plantilla
+            </button>
+            <button className="link-button" type="button" onClick={loadExample}>
+              Pegar datos de ejemplo
             </button>
           </div>
+        </div>
 
-          <div className="table-wrap" style={{ maxHeight: '250px', overflowY: 'auto' }}>
-            <table>
-              <thead>
-                <tr>
-                  {Object.keys(parsedRows[0] || {}).map((header) => (
-                    <th key={header}>{header}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {parsedRows.slice(0, 10).map((row, idx) => (
-                  <tr key={idx}>
-                    {Object.values(row).map((val, colIdx) => (
-                      <td key={colIdx}>{val || '—'}</td>
+        <label className="mi-textarea-label">
+          O pega el contenido aquí
+          <textarea
+            className="mi-textarea"
+            rows={6}
+            value={rawText}
+            onChange={(e) => {
+              setFileName(null)
+              setLastResult(null)
+              setImportErrors([])
+              setResultMessage(null)
+              handleTextChange(e.target.value)
+            }}
+            placeholder={`${templates[target].headers}\n${templates[target].example.split('\n')[0]}`}
+            spellCheck={false}
+          />
+        </label>
+      </section>
+
+      {/* Paso 3 */}
+      <section className="mi-step" aria-labelledby="mi-step-3">
+        <div className="mi-step-head">
+          <h2 id="mi-step-3" className="mi-step-title">
+            <span className="mi-step-num" aria-hidden="true">3</span>
+            Revisa e importa
+          </h2>
+          <button className="button" type="button" disabled={!canImport} onClick={() => void handleImport()}>
+            {importing
+              ? 'Importando…'
+              : parsedRows.length > 0
+                ? `Importar ${parsedRows.length} ${parsedRows.length === 1 ? 'fila' : 'filas'}`
+                : 'Importar'}
+          </button>
+        </div>
+
+        {missingRequired.length > 0 && (
+          <p className="mi-alert is-danger" role="alert">
+            Falta {missingRequired.length === 1 ? 'la columna obligatoria' : 'las columnas obligatorias'}{' '}
+            <strong>{missingRequired.join(', ')}</strong>. Revisa la primera fila del archivo.
+          </p>
+        )}
+        {unknownColumns.length > 0 && (
+          <p className="mi-alert is-warning" role="status">
+            Se ignorarán {unknownColumns.length === 1 ? 'la columna' : 'las columnas'} <strong>{unknownColumns.join(', ')}</strong>.
+          </p>
+        )}
+
+        {lastResult && (
+          <div className={`mi-result ${lastResult.fail > 0 ? 'has-errors' : ''}`} role="status">
+            <p className="mi-result-line">
+              {resultMessage ?? 'No se importó ningún registro.'}
+              {lastResult.fail > 0 && ` ${lastResult.fail} ${lastResult.fail === 1 ? 'fila tuvo' : 'filas tuvieron'} errores:`}
+            </p>
+            {importErrors.length > 0 && (
+              <ul className="mi-result-errors">
+                {importErrors.map((e, i) => (
+                  <li key={i}>{e}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {parsedRows.length === 0 ? (
+          <p className="mi-empty">La vista previa aparece cuando cargas un archivo o pegas los datos.</p>
+        ) : (
+          <>
+            <p className="mp-count">
+              {parsedRows.length > 10
+                ? `Primeras 10 de ${parsedRows.length} filas`
+                : `${parsedRows.length} ${parsedRows.length === 1 ? 'fila' : 'filas'}`}
+            </p>
+            <div className="table-wrap mi-preview">
+              <table>
+                <thead>
+                  <tr>
+                    {headers.map((header) => (
+                      <th key={header} scope="col" className={expected.includes(header) ? undefined : 'mi-col-ignored'}>
+                        {header}
+                      </th>
                     ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {parsedRows.length > 10 && (
-            <p className="muted" style={{ fontSize: '0.8rem', marginTop: '6px' }}>
-              Mostrando las primeras 10 filas de {parsedRows.length} detectadas.
-            </p>
-          )}
-        </div>
-      )}
+                </thead>
+                <tbody>
+                  {parsedRows.slice(0, 10).map((row, idx) => (
+                    <tr key={idx}>
+                      {headers.map((h, colIdx) => (
+                        <td key={colIdx} className={required.includes(h) && !row[h] ? 'mi-cell-missing' : undefined}>
+                          {row[h] || '—'}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </section>
     </section>
   )
 }

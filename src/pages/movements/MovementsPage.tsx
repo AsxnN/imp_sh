@@ -10,14 +10,16 @@ import type {
   DestinationMode,
   TipoSalida
 } from './types'
-import { MovementWarehouseSelectorBar } from './MovementWarehouseSelectorBar'
+import { WarehouseSelectorBar } from '../inventory/WarehouseSelectorBar'
+import type { Warehouse as InvWarehouse } from '../inventory/types'
 import { MovementsKpiStrip } from './MovementsKpiStrip'
+import { claseMovimiento } from './clasificacion'
 import { TransferOrDispatchSubView } from './subviews/TransferOrDispatchSubView'
 import { ActivePalletsSubView } from './subviews/ActivePalletsSubView'
 import { MovementHistorySubView } from './subviews/MovementHistorySubView'
 import { MovementDetailModal } from './modals/MovementDetailModal'
 
-export function MovementsPage({ onBack }: { onBack: () => void }) {
+export function MovementsPage(_props: { onBack?: () => void }) {
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<number | null>(null)
   const [activePallets, setActivePallets] = useState<PalletRecord[]>([])
@@ -94,7 +96,8 @@ export function MovementsPage({ onBack }: { onBack: () => void }) {
         destino_almacen,
         producto ( sku, nombre, clasificacion_abc, unidad_medida ),
         destino:destino_almacen ( nombre ),
-        etiqueta_rfid ( uid_tag )
+        etiqueta_rfid ( uid_tag ),
+        usuario ( nombre_completo )
       `)
       .order('fecha_hora', { ascending: false })
       .limit(60)
@@ -131,34 +134,32 @@ export function MovementsPage({ onBack }: { onBack: () => void }) {
     return activePallets.find((p) => String(p.id_etiqueta) === selectedPalletId) || null
   }, [selectedPalletId, activePallets])
 
-  useEffect(() => {
-    if (currentPallet) {
-      setDispatchUnits(String(currentPallet.cantidad_actual || currentPallet.cantidad_paquetes || 1))
-    } else {
-      setDispatchUnits('')
-    }
-  }, [currentPallet])
+  // Al elegir una paleta, la cantidad de salida parte del total de la paleta
+  function selectPallet(id: string) {
+    setSelectedPalletId(id)
+    const p = activePallets.find((x) => String(x.id_etiqueta) === id)
+    setDispatchUnits(p ? String(p.cantidad_actual || p.cantidad_paquetes || 1) : '')
+  }
+
+  // Sin otro almacén activo, la única opción es la salida fuera de la empresa
+  const effectiveMode: DestinationMode = availableDestinations.length === 0 ? 'OUTSIDE' : destinationMode
 
   // Resumen métrico para el KPI strip
   const summary: MovementsSummary = useMemo(() => {
-    const totalPaletas = activePallets.length
-    const totalTransferencias = movements.filter((m) => m.destino_almacen !== null).length
-    const totalSalidas = movements.filter(
-      (m) => m.destino_almacen === null && (m.tipo === 'DESPACHO_COMPLETO' || m.tipo === 'RETIRO_PARCIAL')
-    ).length
-    const totalUnidadesMovidas = movements.reduce((acc, m) => acc + (Number(m.cantidad_afectada) || 0), 0)
-
+    // Misma clasificación que el historial: un traslado se cuenta una vez (su salida)
+    const clases = movements.map((m) => ({ m, c: claseMovimiento(m) }))
+    const salidas = clases.filter((x) => x.c === 'SALIDA')
     return {
-      totalPaletas,
-      totalTransferencias,
-      totalSalidas,
-      totalUnidadesMovidas
+      totalPaletas: activePallets.length,
+      totalTransferencias: clases.filter((x) => x.c === 'TRASLADO_SALE').length,
+      totalSalidas: salidas.length,
+      totalUnidadesMovidas: salidas.reduce((acc, x) => acc + (Number(x.m.cantidad_afectada) || 0), 0)
     }
   }, [activePallets, movements])
 
   // Transición directa al seleccionar una paleta desde la pestaña "paletas"
   const handleSelectPalletFromList = (palletId: string) => {
-    setSelectedPalletId(palletId)
+    selectPallet(palletId)
     setCurrentTab('operar')
   }
 
@@ -166,7 +167,7 @@ export function MovementsPage({ onBack }: { onBack: () => void }) {
   async function handleExecuteMovement(e: FormEvent) {
     e.preventDefault()
     if (!selectedWarehouseId || !currentPallet) {
-      setErrorMsg('Selecciona una paleta física activa para realizar el movimiento.')
+      setErrorMsg('Elige la paleta que vas a mover.')
       return
     }
 
@@ -175,7 +176,7 @@ export function MovementsPage({ onBack }: { onBack: () => void }) {
     setSuccessMsg(null)
 
     try {
-      if (destinationMode === 'INTERNAL') {
+      if (effectiveMode === 'INTERNAL') {
         // --- CASO A: TRANSFERENCIA ENTRE ÁREAS INTERNAS ---
         const targetWhId = parseInt(targetWarehouseId)
         if (!targetWhId) {
@@ -192,13 +193,12 @@ export function MovementsPage({ onBack }: { onBack: () => void }) {
           finalMotivo
         )
 
-        let msg = `Transferencia exitosa: Paleta [${currentPallet.uid_tag}] transferida a "${targetWh?.nombre}". `
-        msg += `Nuevo código generado en destino: [${res.uid_destino}].`
+        let msg = `Paleta ${currentPallet.uid_tag} trasladada a ${targetWh?.nombre}. Su tag nuevo es ${res.uid_destino}.`
         if (res.uid_pucho_restante) {
-          msg += ` Se generó también pucho restante [${res.uid_pucho_restante}].`
+          msg += ` El pucho restante quedó con el tag ${res.uid_pucho_restante}.`
         }
         if (res.alerta_generada) {
-          msg += ' Se completó una paleta entera y se generó alerta de verificación física.'
+          msg += ' Se completó una paleta entera: verifícala en el almacén de destino.'
         }
 
         setSuccessMsg(msg)
@@ -232,266 +232,136 @@ export function MovementsPage({ onBack }: { onBack: () => void }) {
       setDocumentoRef('')
       setMotivo('')
       await loadWarehouseData(selectedWarehouseId)
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Error procesando el movimiento.')
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo registrar el movimiento.')
     } finally {
       setExecuting(false)
     }
   }
 
   if (loading) {
-    return <main className="screen-message">Cargando infraestructura de movimientos y sedes…</main>
+    return <p className="mp-state">Cargando almacenes y movimientos…</p>
   }
 
+  const tabs: { id: MovementTab; label: string; count?: number }[] = [
+    { id: 'operar', label: 'Mover o dar salida' },
+    { id: 'paletas', label: 'Paletas', count: activePallets.length },
+    { id: 'historial', label: 'Historial', count: movements.length }
+  ]
+
   return (
-    <div className="inventory-container" style={{ paddingBottom: '40px' }}>
-      {/* Cabecera de Página */}
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'flex-start',
-          flexWrap: 'wrap',
-          gap: '16px',
-          marginBottom: '20px'
-        }}
-      >
+    <section className="products-page mv-page">
+      <header className="page-head">
         <div>
-          <button
-            type="button"
-            className="btn-back"
-            onClick={onBack}
-            style={{ marginBottom: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <line x1="19" y1="12" x2="5" y2="12" />
-              <polyline points="12 19 5 12 12 5" />
-            </svg>
-            Volver al resumen
-          </button>
-          <h1
-            style={{
-              fontFamily: 'var(--font-display)',
-              fontSize: '30px',
-              fontWeight: 600,
-              color: 'var(--color-brand-deep-text)',
-              margin: 0,
-              letterSpacing: '0.01em',
-              lineHeight: 1.15
-            }}
-          >
-            Movimientos y transferencias
-          </h1>
-          <p className="muted" style={{ margin: '4px 0 0', fontSize: '14px' }}>
-            Módulo táctico para transferencias entre áreas internas y salidas definitivas fuera de la empresa.
+          <h1 className="page-title">Movimientos</h1>
+          <p className="page-lead">
+            Traslada paletas entre almacenes o regístralas cuando salen de la empresa. Todo queda en el kardex.
           </p>
         </div>
+        <div className="page-head-actions">
+          <button
+            className="button secondary"
+            type="button"
+            disabled={!selectedWarehouseId || loadingPallets}
+            onClick={() => selectedWarehouseId && void loadWarehouseData(selectedWarehouseId)}
+          >
+            {loadingPallets ? 'Actualizando…' : 'Actualizar'}
+          </button>
+        </div>
+      </header>
 
-        {selectedWarehouse && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span
-              style={{
-                fontSize: '12.5px',
-                fontWeight: 600,
-                color: 'var(--color-brand)',
-                background: 'var(--color-brand-soft)',
-                padding: '6px 14px',
-                borderRadius: '6px',
-                border: '1px solid rgba(22, 125, 141, 0.25)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px'
-              }}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
-              </svg>
-              Sede activa: {selectedWarehouse.nombre} ({selectedWarehouse.prefijo_rfid || 'SIN PREFIJO'})
-            </span>
-          </div>
-        )}
-      </div>
-
-      {/* Alertas y Notificaciones de Estado */}
       {errorMsg && (
-        <div
-          className="error-banner"
-          style={{
-            marginBottom: '16px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            background: 'rgba(179, 64, 42, 0.08)',
-            border: '1px solid rgba(179, 64, 42, 0.25)',
-            color: 'var(--color-danger)',
-            borderRadius: '6px',
-            padding: '12px 16px'
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
-              <line x1="12" y1="9" x2="12" y2="13" />
-              <line x1="12" y1="17" x2="12.01" y2="17" />
-            </svg>
-            <span style={{ fontSize: '13.5px', fontWeight: 500 }}>{errorMsg}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setErrorMsg(null)}
-            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-danger)', fontSize: '16px', fontWeight: 'bold' }}
-            aria-label="Cerrar alerta"
-          >
-            ✕
+        <div className="notice-bar is-danger" role="alert">
+          <span>{errorMsg}</span>
+          <button type="button" className="notice-bar-close" onClick={() => setErrorMsg(null)}>
+            Cerrar
           </button>
         </div>
       )}
-
       {successMsg && (
-        <div
-          style={{
-            background: 'var(--color-brand-soft)',
-            color: 'var(--color-brand-deep-text)',
-            border: '1px solid var(--color-brand)',
-            borderRadius: '6px',
-            padding: '12px 18px',
-            marginBottom: '16px',
-            fontSize: '13.5px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center'
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ color: 'var(--color-success)' }} aria-hidden="true">
-              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
-              <polyline points="22 4 12 14.01 9 11.01" />
-            </svg>
-            <span>{successMsg}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSuccessMsg(null)}
-            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-brand-deep-text)', fontSize: '16px', fontWeight: 'bold' }}
-            aria-label="Cerrar confirmación"
-          >
-            ✕
+        <div className="notice-bar is-success" role="status">
+          <span>{successMsg}</span>
+          <button type="button" className="notice-bar-close" onClick={() => setSuccessMsg(null)}>
+            Cerrar
           </button>
         </div>
       )}
 
-      {/* Selector de Sede de Origen Táctico (Diseño Superior / skill_design.md) */}
-      <MovementWarehouseSelectorBar
-        warehouses={warehouses}
-        selectedWarehouseId={selectedWarehouseId}
-        onSelectWarehouse={setSelectedWarehouseId}
-        activePalletsCount={activePallets.length}
-      />
+      {warehouses.length === 0 ? (
+        <div className="mp-state mp-state-empty">
+          <p>No hay almacenes activos. Regístralos en Inventario, pestaña Configuración.</p>
+        </div>
+      ) : (
+        <>
+          <WarehouseSelectorBar
+            warehouses={warehouses as InvWarehouse[]}
+            selectedWarehouseId={selectedWarehouseId}
+            onSelectWarehouse={setSelectedWarehouseId}
+          />
 
-      {/* Tira Horizontal de Indicadores Clave (KPI Strip) */}
-      <MovementsKpiStrip
-        summary={summary}
-        activeWarehouseName={selectedWarehouse?.nombre}
-      />
+          <MovementsKpiStrip
+            summary={summary}
+            activeWarehouseName={selectedWarehouse?.nombre}
+            sampleSize={movements.length}
+          />
 
-      {/* Navegación por Subpestañas del Módulo */}
-      <nav className="module-tabs" aria-label="Secciones de movimientos">
-        <button
-          type="button"
-          className={currentTab === 'operar' ? 'active' : ''}
-          onClick={() => setCurrentTab('operar')}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="m16 3 4 4-4 4" />
-            <path d="M20 7H4" />
-            <path d="m8 21-4-4 4-4" />
-            <path d="M4 17h16" />
-          </svg>
-          Realizar movimiento o salida
-        </button>
+          <nav className="module-tabs" aria-label="Secciones de movimientos">
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={currentTab === t.id ? 'active' : ''}
+                aria-current={currentTab === t.id ? 'page' : undefined}
+                onClick={() => setCurrentTab(t.id)}
+              >
+                {t.label}
+                {t.count !== undefined && <span className="tab-count">{t.count}</span>}
+              </button>
+            ))}
+          </nav>
 
-        <button
-          type="button"
-          className={currentTab === 'paletas' ? 'active' : ''}
-          onClick={() => setCurrentTab('paletas')}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
-            <path d="m3.3 7 8.7 5 8.7-5" />
-            <path d="M12 22V12" />
-          </svg>
-          Paletas disponibles en sede ({activePallets.length})
-        </button>
+          {currentTab === 'operar' && (
+            <TransferOrDispatchSubView
+              selectedWarehouse={selectedWarehouse}
+              availableDestinations={availableDestinations}
+              activePallets={activePallets}
+              selectedPalletId={selectedPalletId}
+              onSelectPalletId={selectPallet}
+              destinationMode={effectiveMode}
+              onChangeDestinationMode={setDestinationMode}
+              targetWarehouseId={targetWarehouseId}
+              onChangeTargetWarehouseId={setTargetWarehouseId}
+              tipoSalida={tipoSalida}
+              onChangeTipoSalida={setTipoSalida}
+              destinatario={destinatario}
+              onChangeDestinatario={setDestinatario}
+              documentoRef={documentoRef}
+              onChangeDocumentoRef={setDocumentoRef}
+              motivo={motivo}
+              onChangeMotivo={setMotivo}
+              dispatchUnits={dispatchUnits}
+              onChangeDispatchUnits={setDispatchUnits}
+              executing={executing}
+              onSubmit={handleExecuteMovement}
+            />
+          )}
 
-        <button
-          type="button"
-          className={currentTab === 'historial' ? 'active' : ''}
-          onClick={() => setCurrentTab('historial')}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-            <polyline points="14 2 14 8 20 8" />
-            <line x1="16" y1="13" x2="8" y2="13" />
-            <line x1="16" y1="17" x2="8" y2="17" />
-            <polyline points="10 9 9 9 8 9" />
-          </svg>
-          Historial y Kardex ({movements.length})
-        </button>
-      </nav>
+          {currentTab === 'paletas' && (
+            <ActivePalletsSubView
+              warehouseName={selectedWarehouse?.nombre}
+              pallets={activePallets}
+              loading={loadingPallets}
+              onSelectPalletForOperation={handleSelectPalletFromList}
+            />
+          )}
 
-      {/* =========================================================================
-          CONTENIDO SEGÚN SUBPESTAÑA ACTIVA
-         ========================================================================= */}
-      {currentTab === 'operar' && (
-        <TransferOrDispatchSubView
-          selectedWarehouse={selectedWarehouse}
-          availableDestinations={availableDestinations}
-          activePallets={activePallets}
-          selectedPalletId={selectedPalletId}
-          onSelectPalletId={setSelectedPalletId}
-          destinationMode={destinationMode}
-          onChangeDestinationMode={setDestinationMode}
-          targetWarehouseId={targetWarehouseId}
-          onChangeTargetWarehouseId={setTargetWarehouseId}
-          tipoSalida={tipoSalida}
-          onChangeTipoSalida={setTipoSalida}
-          destinatario={destinatario}
-          onChangeDestinatario={setDestinatario}
-          documentoRef={documentoRef}
-          onChangeDocumentoRef={setDocumentoRef}
-          motivo={motivo}
-          onChangeMotivo={setMotivo}
-          dispatchUnits={dispatchUnits}
-          onChangeDispatchUnits={setDispatchUnits}
-          executing={executing}
-          onSubmit={handleExecuteMovement}
-        />
+          {currentTab === 'historial' && (
+            <MovementHistorySubView movements={movements} onInspectMovement={setInspectedMovement} />
+          )}
+        </>
       )}
 
-      {currentTab === 'paletas' && (
-        <ActivePalletsSubView
-          warehouseName={selectedWarehouse?.nombre}
-          pallets={activePallets}
-          loading={loadingPallets}
-          onSelectPalletForOperation={handleSelectPalletFromList}
-        />
-      )}
-
-      {currentTab === 'historial' && (
-        <MovementHistorySubView
-          movements={movements}
-          onInspectMovement={setInspectedMovement}
-        />
-      )}
-
-      {/* Modal de Detalle de Auditoría de Movimiento */}
-      <MovementDetailModal
-        movement={inspectedMovement}
-        onClose={() => setInspectedMovement(null)}
-      />
-    </div>
+      <MovementDetailModal movement={inspectedMovement} onClose={() => setInspectedMovement(null)} />
+    </section>
   )
 }

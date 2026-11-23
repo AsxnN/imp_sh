@@ -18,51 +18,57 @@ type Props = {
   summary: InventorySummary
 }
 
-/** 4 indicadores calculados de la misma fuente que la tabla de existencias (skill_design.md §3.4). */
+const plural = (n: number, uno: string, varios: string) => `${formatoNumero(n)} ${n === 1 ? uno : varios}`
+
+/** Indicadores del almacén, calculados de la misma fuente que la tabla de existencias. */
 export function InventoryKpiStrip({ summary: s }: Props) {
-  const pct = s.volumenM3 !== null && s.capacidadM3 ? Math.min(100, (s.volumenM3 / s.capacidadM3) * 100) : null
+  const pct = s.volumenM3 !== null && s.capacidadM3 ? (s.volumenM3 / s.capacidadM3) * 100 : null
+  const tone = pct === null ? '' : pct >= 90 ? ' is-danger' : pct >= 75 ? ' is-warning' : ''
+  const sueltos: string[] = []
+  if (s.cajasAbiertas > 0) sueltos.push(plural(s.cajasAbiertas, 'abierta', 'abiertas'))
+  if (s.equipos > 0) sueltos.push(plural(s.equipos, 'equipo por serie', 'equipos por serie'))
 
   return (
-    <section
-      className="indicator-strip"
-      style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px', marginBottom: '20px' }}
-      aria-label="Indicadores de la sede"
-    >
-      <div className="indicator-card">
-        <span className="indicator-label">Unidades en stock</span>
-        <div className="indicator-value">{formatoNumero(s.totalUnidades)}</div>
-        <span className="indicator-context">
-          {s.productosConStock} {s.productosConStock === 1 ? 'producto' : 'productos'} con existencias
-        </span>
+    <dl className="kpi-strip" aria-label="Indicadores del almacén">
+      <div className="kpi">
+        <dt className="kpi-label">Unidades en stock</dt>
+        <dd className="kpi-value">{formatoNumero(s.totalUnidades)}</dd>
+        <dd className="kpi-context">{plural(s.productosConStock, 'producto con existencias', 'productos con existencias')}</dd>
       </div>
 
-      <div className="indicator-card">
-        <span className="indicator-label">Paletas con tag RFID</span>
-        <div className="indicator-value">{formatoNumero(s.paletasCompletas + s.puchos)}</div>
-        <span className="indicator-context">
-          {s.paletasCompletas} completas · {s.puchos} {s.puchos === 1 ? 'pucho' : 'puchos'}
-        </span>
+      <div className="kpi">
+        <dt className="kpi-label">Paletas con tag</dt>
+        <dd className="kpi-value">{formatoNumero(s.paletasCompletas + s.puchos)}</dd>
+        <dd className="kpi-context">
+          {plural(s.paletasCompletas, 'completa', 'completas')} y {plural(s.puchos, 'pucho', 'puchos')}
+        </dd>
       </div>
 
-      <div className="indicator-card">
-        <span className="indicator-label">Cajas sin paletizar</span>
-        <div className="indicator-value">{formatoNumero(s.cajasCerradas)}</div>
-        <span className="indicator-context">
-          cerradas · {s.cajasAbiertas} {s.cajasAbiertas === 1 ? 'abierta' : 'abiertas'} · {s.equipos}{' '}
-          {s.equipos === 1 ? 'equipo' : 'equipos'} por serie
-        </span>
+      <div className="kpi">
+        <dt className="kpi-label">Cajas cerradas sin paletizar</dt>
+        <dd className="kpi-value">{formatoNumero(s.cajasCerradas)}</dd>
+        <dd className="kpi-context">{sueltos.length > 0 ? `Además, ${sueltos.join(' y ')}` : 'Ninguna caja abierta'}</dd>
       </div>
 
-      <div className="indicator-card">
-        <span className="indicator-label">Ocupación</span>
-        <div className="indicator-value">{pct !== null ? `${pct.toFixed(1)} %` : '—'}</div>
-        <span className="indicator-context">
-          {s.volumenM3 !== null
-            ? `${s.volumenM3.toFixed(2)} de ${s.capacidadM3 ? formatoNumero(s.capacidadM3) : '—'} m³`
-            : 'Sin medidas de empaque para calcular'}
-          {s.productosSinMedidas > 0 && s.volumenM3 !== null && ` · ${s.productosSinMedidas} sin medidas`}
-        </span>
+      <div className="kpi">
+        <dt className="kpi-label">Ocupación del almacén</dt>
+        <dd className="kpi-value">
+          {pct !== null ? `${pct.toLocaleString('es-PE', { maximumFractionDigits: 1 })} %` : 'Sin dato'}
+        </dd>
+        {pct !== null && (
+          <dd className="kpi-meter" aria-hidden="true">
+            <span className={`kpi-meter-fill${tone}`} style={{ width: `${Math.min(100, pct)}%` }} />
+          </dd>
+        )}
+        <dd className="kpi-context">
+          {s.volumenM3 === null
+            ? 'Faltan medidas de empaque para calcularla'
+            : s.capacidadM3
+              ? `${s.volumenM3.toLocaleString('es-PE', { maximumFractionDigits: 2 })} de ${formatoNumero(s.capacidadM3)} m³`
+              : 'El almacén no tiene capacidad registrada'}
+          {s.productosSinMedidas > 0 && s.volumenM3 !== null && `, ${plural(s.productosSinMedidas, 'producto', 'productos')} sin medidas`}
+        </dd>
       </div>
-    </section>
+    </dl>
   )
 }

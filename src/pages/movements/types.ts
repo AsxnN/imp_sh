@@ -24,6 +24,7 @@ export interface MovementLog {
   } | null
   destino?: { nombre: string } | null
   etiqueta_rfid?: { uid_tag: string } | null
+  usuario?: { nombre_completo: string | null } | null
 }
 
 export interface MovementsSummary {

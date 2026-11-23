@@ -4,6 +4,9 @@ import { locationService } from './locationService'
 
 const AUDIT_STORAGE_PREFIX = 'shalom_wms_audit_'
 
+/** Auditoría de ejemplo que se sembraba cuando no había historial (ya no se usa). */
+const DEMO_AUDIT_ID = 1718000000000
+
 export const auditService = {
   // Obtener historial de auditorías
   async getAuditHistory(warehouseId?: number): Promise<AuditSession[]> {
@@ -313,27 +316,9 @@ export const auditService = {
       }
     }
 
-    if (list.length === 0) {
-      // Historial demo representativo
-      list = [
-        {
-          id_auditoria: 1718000000000,
-          id_almacen: warehouseId || 1,
-          almacen_nombre: 'Almacén Principal (Callao)',
-          usuario_nombre: 'Carlos Ramos (Auditor)',
-          fecha_inicio: '2026-10-10T14:30:00Z',
-          fecha_fin: '2026-10-10T16:15:00Z',
-          estado: 'COMPLETADA',
-          total_productos: 2,
-          productos_auditados: 2,
-          paletas_esperadas: 3,
-          paletas_auditadas: 3,
-          porcentaje_eri: 100,
-          observaciones: 'Auditoría cíclica semanal: todas las paletas en rack y campo verificadas conforme.'
-        }
-      ]
-      localStorage.setItem(`${AUDIT_STORAGE_PREFIX}history`, JSON.stringify(list))
-    }
+    // Sin historial demo: si no hay auditorías, la lista queda vacía.
+    // Se descarta la auditoría de ejemplo que versiones anteriores guardaban en el navegador.
+    list = list.filter((a) => a.id_auditoria !== DEMO_AUDIT_ID)
 
     if (warehouseId) {
       return list.filter((a) => a.id_almacen === warehouseId)

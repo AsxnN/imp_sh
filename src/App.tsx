@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { useAuth } from './auth/AuthProvider'
 import { ThemeToggle } from './lib/ThemeToggle'
 import { canAccess } from './lib/roles'
@@ -8,14 +8,258 @@ import { DashboardPage } from './pages/DashboardPage'
 import { InventoryPage } from './pages/inventory'
 import { LoginPage } from './pages/LoginPage'
 import { MovementsPage } from './pages/movements'
+import { DespachosConstruccionPage } from './pages/despachos/DespachosConstruccionPage'
 import { ProductsPage } from './pages/ProductsPage'
 import { ProjectionsPage } from './pages/projections'
 import { ReceptionsPage } from './pages/ReceptionsPage'
 import { UsersPage } from './pages/UsersPage'
 
+type Section =
+  | 'dashboard'
+  | 'productos'
+  | 'inventario'
+  | 'movimientos'
+  | 'despachos'
+  | 'recepciones'
+  | 'auditorias'
+  | 'ordenes'
+  | 'contenedores'
+  | 'usuarios'
+
+type Profile = ReturnType<typeof useAuth>['profile']
+
+interface NavItem {
+  id: Section
+  label: string
+  hint: string
+  icon: ReactNode
+  visible?: (profile: Profile) => boolean
+}
+
+interface NavGroup {
+  label: string | null
+  items: NavItem[]
+}
+
+const icon = (children: ReactNode) => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {children}
+  </svg>
+)
+
+const BOX_PATHS = (
+  <>
+    <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+    <path d="m3.3 7 8.7 5 8.7-5" />
+    <path d="M12 22V12" />
+  </>
+)
+
+// Navegación agrupada por el recorrido de la mercadería: se planifica, llega, se guarda y se controla.
+const NAV_GROUPS: NavGroup[] = [
+  {
+    label: null,
+    items: [
+      {
+        id: 'dashboard',
+        label: 'Resumen',
+        hint: 'Indicadores y tareas pendientes del día',
+        icon: icon(
+          <>
+            <rect width="7" height="9" x="3" y="3" rx="1" />
+            <rect width="7" height="5" x="14" y="3" rx="1" />
+            <rect width="7" height="9" x="14" y="12" rx="1" />
+            <rect width="7" height="5" x="3" y="16" rx="1" />
+          </>,
+        ),
+      },
+    ],
+  },
+  {
+    label: 'Abastecimiento',
+    items: [
+      {
+        id: 'ordenes',
+        label: 'Órdenes y proyecciones',
+        hint: 'Planificación de compras y packing list',
+        icon: icon(
+          <>
+            <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
+            <polyline points="16 7 22 7 22 13" />
+          </>,
+        ),
+        visible: (p) => canAccess(p, 'ORDENES.VER', ['ADMINISTRADOR', 'COMPRADOR']),
+      },
+      {
+        id: 'contenedores',
+        label: 'Contenedores',
+        hint: 'Patio, garita, cuadrilla y fotos',
+        icon: icon(
+          <>
+            <path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2" />
+            <path d="M15 18H9" />
+            <path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14" />
+            <circle cx="17" cy="18" r="2" />
+            <circle cx="7" cy="18" r="2" />
+          </>,
+        ),
+        visible: (p) => canAccess(p, 'RECEPCIONES.VER', ['ADMINISTRADOR', 'OPERARIO', 'COMPRADOR', 'AUDITOR']),
+      },
+      {
+        id: 'recepciones',
+        label: 'Recepciones RFID',
+        hint: 'Descarga, asignación de tags y conciliación ciega',
+        icon: icon(
+          <>
+            <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" />
+            <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" />
+            <circle cx="12" cy="12" r="2" />
+            <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" />
+            <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
+          </>,
+        ),
+        visible: (p) => canAccess(p, 'RECEPCIONES.VER', ['ADMINISTRADOR', 'OPERARIO', 'AUDITOR']),
+      },
+    ],
+  },
+  {
+    label: 'Almacén',
+    items: [
+      {
+        id: 'inventario',
+        label: 'Inventario',
+        hint: 'Existencias, paletas y racks por almacén',
+        icon: icon(
+          <>
+            <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.9a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
+            <path d="m22 12.5-8.58 3.9a2 2 0 0 1-1.66 0L3.18 12.5" />
+            <path d="m22 17.5-8.58 3.9a2 2 0 0 1-1.66 0L3.18 17.5" />
+          </>,
+        ),
+      },
+      {
+        id: 'movimientos',
+        label: 'Movimientos',
+        hint: 'Transferencias, despachos y kardex',
+        icon: icon(
+          <>
+            <path d="m16 3 4 4-4 4" />
+            <path d="M20 7H4" />
+            <path d="m8 21-4-4 4-4" />
+            <path d="M4 17h16" />
+          </>,
+        ),
+      },
+      {
+        id: 'despachos',
+        label: 'Despachos de construcción',
+        hint: 'Envíos de material de construcción a las agencias',
+        icon: icon(
+          <>
+            <path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2" />
+            <path d="M15 18H9" />
+            <path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14" />
+            <circle cx="17" cy="18" r="2" />
+            <circle cx="7" cy="18" r="2" />
+          </>,
+        ),
+        visible: (p) => canAccess(p, 'INVENTARIO.VER', ['ADMINISTRADOR', 'OPERARIO']),
+      },
+      {
+        id: 'auditorias',
+        label: 'Auditorías ERI',
+        hint: 'Conteos cíclicos y exactitud del inventario',
+        icon: icon(
+          <>
+            <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+            <path d="m9 14 2 2 4-4" />
+            <rect x="8" y="2" width="8" height="4" rx="1" ry="1" />
+          </>,
+        ),
+        visible: (p) => canAccess(p, 'AUDITORIAS.VER', ['ADMINISTRADOR', 'AUDITOR']),
+      },
+    ],
+  },
+  {
+    label: 'Catálogo',
+    items: [
+      {
+        id: 'productos',
+        label: 'Maestros y empaque',
+        hint: 'Productos, categorías, proveedores y reglas de empaque',
+        icon: icon(BOX_PATHS),
+      },
+    ],
+  },
+  {
+    label: 'Administración',
+    items: [
+      {
+        id: 'usuarios',
+        label: 'Usuarios y roles',
+        hint: 'Cuentas, permisos y auditoría de acciones',
+        icon: icon(
+          <>
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+          </>,
+        ),
+        visible: (p) => canAccess(p, 'USUARIOS.VER', ['ADMINISTRADOR']),
+      },
+    ],
+  },
+]
+
+const SECTION_TITLES: Record<Section, string> = {
+  dashboard: 'Resumen operativo',
+  productos: 'Maestros y empaque',
+  inventario: 'Inventario y almacenes',
+  movimientos: 'Movimientos y transferencias',
+  despachos: 'Despachos de construcción',
+  recepciones: 'Recepciones RFID',
+  auditorias: 'Auditorías ERI',
+  ordenes: 'Órdenes y proyecciones',
+  contenedores: 'Control de contenedores',
+  usuarios: 'Usuarios y roles',
+}
+
+function toSentenceCase(value: string) {
+  const lower = value.toLowerCase().replace(/_/g, ' ')
+  return lower.charAt(0).toUpperCase() + lower.slice(1)
+}
+
+function initialsOf(value: string) {
+  const parts = value.split(/[\s@.]+/).filter(Boolean)
+  return ((parts[0]?.[0] ?? 'U') + (parts[1]?.[0] ?? '')).toUpperCase()
+}
+
+function useOnlineStatus() {
+  const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine))
+  useEffect(() => {
+    const up = () => setOnline(true)
+    const down = () => setOnline(false)
+    window.addEventListener('online', up)
+    window.addEventListener('offline', down)
+    return () => {
+      window.removeEventListener('online', up)
+      window.removeEventListener('offline', down)
+    }
+  }, [])
+  return online
+}
+
+const todayLabel = new Intl.DateTimeFormat('es-PE', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date())
+
 export default function App() {
   const { loading, user, profile, signOut } = useAuth()
-  const [section, setSection] = useState<'dashboard' | 'productos' | 'inventario' | 'movimientos' | 'recepciones' | 'auditorias' | 'ordenes' | 'contenedores' | 'usuarios'>('dashboard')
+  const [section, setSection] = useState<Section>('dashboard')
+  // Pestaña con que abre Maestros cuando se llega desde otro módulo (p. ej. Agencias desde Despachos)
+  const [productsTab, setProductsTab] = useState<'productos' | 'agencias'>('productos')
+  useEffect(() => {
+    if (section !== 'productos') setProductsTab('productos')
+  }, [section])
   const [targetContainerForReception, setTargetContainerForReception] = useState<number | null>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
@@ -24,9 +268,10 @@ export default function App() {
       return false
     }
   })
+  const online = useOnlineStatus()
 
   const toggleSidebar = () => {
-    setSidebarCollapsed(prev => {
+    setSidebarCollapsed((prev) => {
       const next = !prev
       try {
         localStorage.setItem('shalom_sidebar_collapsed', String(next))
@@ -40,346 +285,145 @@ export default function App() {
   if (loading) return <main className="screen-message">Cargando sesión…</main>
   if (!user) return <LoginPage />
 
-  const breadcrumbText =
-    section === 'productos'
-      ? 'Maestros y empaque'
-      : section === 'inventario'
-      ? 'Inventario y almacenes'
-      : section === 'movimientos'
-      ? 'Movimientos y transferencias'
-      : section === 'recepciones'
-      ? 'Recepciones RFID'
-      : section === 'auditorias'
-      ? 'Auditorías RFID (ERI)'
-      : section === 'ordenes'
-      ? 'Órdenes y proyecciones'
-      : section === 'contenedores'
-      ? 'Control de contenedores y patio'
-      : section === 'usuarios'
-      ? 'Usuarios y permisos'
-      : 'Resumen operativo'
+  const groups = NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => !item.visible || item.visible(profile)),
+  })).filter((group) => group.items.length > 0)
+
+  const activeGroup = groups.find((g) => g.items.some((i) => i.id === section))?.label ?? null
+  const displayName = profile?.nombre_completo ?? user.email ?? 'Usuario'
+  const roleLabel = profile?.roles?.length ? profile.roles.map(toSentenceCase).join(', ') : 'Sin rol asignado'
 
   return (
-    <div className="app-layout">
-      {/* Barra Lateral Fija e Interactiva (skill_design.md) */}
-      <aside
-        className={`app-sidebar ${sidebarCollapsed ? 'collapsed' : ''}`}
-        aria-label="Navegación principal"
-      >
-        <div>
-          {/* Cabecera con logo y botón de colapso */}
-          {sidebarCollapsed ? (
-            <div className="sidebar-header collapsed">
-              <div
-                className="sidebar-brand-badge"
-                title="SHALOM · Centro de operaciones (clic para expandir)"
-                onClick={toggleSidebar}
-                style={{ cursor: 'pointer' }}
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
-                  <path d="m3.3 7 8.7 5 8.7-5" />
-                  <path d="M12 22V12" />
-                </svg>
-              </div>
-              <button
-                type="button"
-                className="sidebar-collapse-btn"
-                onClick={toggleSidebar}
-                title="Expandir menú lateral"
-                aria-label="Expandir menú lateral"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="13 17 18 12 13 7" />
-                  <polyline points="6 17 11 12 6 7" />
-                </svg>
-              </button>
-            </div>
-          ) : (
-            <div className="sidebar-header">
-              <div className="sidebar-brand-group">
-                <div className="sidebar-brand-badge" title="SHALOM · Logística e Importaciones">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
-                    <path d="m3.3 7 8.7 5 8.7-5" />
-                    <path d="M12 22V12" />
-                  </svg>
-                </div>
-                <div className="sidebar-brand-text">
-                  <h1 className="sidebar-brand-title">SHALOM</h1>
-                  <span className="sidebar-brand-subtitle">Centro de operaciones</span>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="sidebar-collapse-btn"
-                onClick={toggleSidebar}
-                title="Contraer menú lateral"
-                aria-label="Contraer menú lateral"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="11 17 6 12 11 7" />
-                  <polyline points="18 17 13 12 18 7" />
-                </svg>
-              </button>
-            </div>
-          )}
-
-          <nav className="sidebar-nav">
-            <button
-              type="button"
-              className={`sidebar-nav-item ${section === 'dashboard' ? 'active' : ''}`}
-              onClick={() => setSection('dashboard')}
-              title="Resumen ejecutivo y Centro de Operaciones"
-            >
-              <span className="sidebar-nav-icon">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect width="7" height="9" x="3" y="3" rx="1" />
-                  <rect width="7" height="5" x="14" y="3" rx="1" />
-                  <rect width="7" height="9" x="14" y="12" rx="1" />
-                  <rect width="7" height="5" x="3" y="16" rx="1" />
-                </svg>
-              </span>
-              {!sidebarCollapsed && <span className="sidebar-nav-label">Resumen</span>}
-            </button>
-
-            {sidebarCollapsed ? (
-              <div className="sidebar-nav-divider" title="Módulos operativos" />
-            ) : (
-              <span className="sidebar-group-label">Módulos operativos</span>
-            )}
-
-            <button
-              type="button"
-              className={`sidebar-nav-item ${section === 'productos' ? 'active' : ''}`}
-              onClick={() => setSection('productos')}
-              title="Maestros y empaque: Catálogo, cubicaje, reglas de estiba y proveedores"
-            >
-              <span className="sidebar-nav-icon">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
-                  <path d="m3.3 7 8.7 5 8.7-5" />
-                  <path d="M12 22V12" />
-                </svg>
-              </span>
-              {!sidebarCollapsed && <span className="sidebar-nav-label">Maestros y empaque</span>}
-            </button>
-
-            <button
-              type="button"
-              className={`sidebar-nav-item ${section === 'inventario' ? 'active' : ''}`}
-              onClick={() => setSection('inventario')}
-              title="Inventario y almacenes: Kardex, existencias físicas, racks y stock en piso"
-            >
-              <span className="sidebar-nav-icon">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.9a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z" />
-                  <path d="m22 12.5-8.58 3.9a2 2 0 0 1-1.66 0L3.18 12.5" />
-                  <path d="m22 17.5-8.58 3.9a2 2 0 0 1-1.66 0L3.18 17.5" />
-                </svg>
-              </span>
-              {!sidebarCollapsed && <span className="sidebar-nav-label">Inventario y almacenes</span>}
-            </button>
-
-            <button
-              type="button"
-              className={`sidebar-nav-item ${section === 'movimientos' ? 'active' : ''}`}
-              onClick={() => setSection('movimientos')}
-              title="Movimientos y transferencias: Traslados entre almacenes y despacho a agencias"
-            >
-              <span className="sidebar-nav-icon">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="m16 3 4 4-4 4" />
-                  <path d="M20 7H4" />
-                  <path d="m8 21-4-4 4-4" />
-                  <path d="M4 17h16" />
-                </svg>
-              </span>
-              {!sidebarCollapsed && <span className="sidebar-nav-label">Movimientos</span>}
-            </button>
-
-            {canAccess(profile, 'RECEPCIONES.VER', ['ADMINISTRADOR', 'OPERARIO', 'AUDITOR']) && (
-              <button
-                type="button"
-                className={`sidebar-nav-item ${section === 'recepciones' ? 'active' : ''}`}
-                onClick={() => setSection('recepciones')}
-                title="Recepciones RFID: Descarga en Operaciones, asignación de tags y conciliación ciega"
-              >
-                <span className="sidebar-nav-icon">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" />
-                    <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5" />
-                    <circle cx="12" cy="12" r="2" />
-                    <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5" />
-                    <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
-                  </svg>
-                </span>
-                {!sidebarCollapsed && <span className="sidebar-nav-label">Recepciones RFID</span>}
-              </button>
-            )}
-
-            {/* Módulo 05: Auditorías RFID (ERI) */}
-            {canAccess(profile, 'AUDITORIAS.VER', ['ADMINISTRADOR', 'AUDITOR']) && (
-              <button
-                type="button"
-                className={`sidebar-nav-item ${section === 'auditorias' ? 'active' : ''}`}
-                onClick={() => setSection('auditorias')}
-                title="Auditorías RFID: Inspección cíclica y Exactitud de Registro de Inventario (ERI)"
-              >
-                <span className="sidebar-nav-icon">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
-                    <path d="m9 14 2 2 4-4" />
-                    <rect x="8" y="2" width="8" height="4" rx="1" ry="1" />
-                  </svg>
-                </span>
-                {!sidebarCollapsed && <span className="sidebar-nav-label">Auditorías ERI</span>}
-              </button>
-            )}
-
-            {canAccess(profile, 'ORDENES.VER', ['ADMINISTRADOR', 'COMPRADOR']) && (
-              <button
-                type="button"
-                className={`sidebar-nav-item ${section === 'ordenes' ? 'active' : ''}`}
-                onClick={() => setSection('ordenes')}
-                title="Órdenes y proyecciones: Planificación de compras basada en demanda y Packing List"
-              >
-                <span className="sidebar-nav-icon">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
-                    <polyline points="16 7 22 7 22 13" />
-                  </svg>
-                </span>
-                {!sidebarCollapsed && <span className="sidebar-nav-label">Órdenes y proyecciones</span>}
-              </button>
-            )}
-
-            {canAccess(profile, 'RECEPCIONES.VER', ['ADMINISTRADOR', 'OPERARIO', 'COMPRADOR', 'AUDITOR']) && (
-              <button
-                type="button"
-                className={`sidebar-nav-item ${section === 'contenedores' ? 'active' : ''}`}
-                onClick={() => setSection('contenedores')}
-                title="Control de contenedores: Patio, garita, cuadrilla y registro fotográfico"
-              >
-                <span className="sidebar-nav-icon">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2" />
-                    <path d="M15 18H9" />
-                    <path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14" />
-                    <circle cx="17" cy="18" r="2" />
-                    <circle cx="7" cy="18" r="2" />
-                  </svg>
-                </span>
-                {!sidebarCollapsed && <span className="sidebar-nav-label">Control de contenedores</span>}
-              </button>
-            )}
-
-            {canAccess(profile, 'USUARIOS.VER', ['ADMINISTRADOR']) && (
-              <button
-                type="button"
-                className={`sidebar-nav-item ${section === 'usuarios' ? 'active' : ''}`}
-                onClick={() => setSection('usuarios')}
-                title="Usuarios y permisos: Control de cuentas, roles RBAC y auditoría forense"
-              >
-                <span className="sidebar-nav-icon">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                    <circle cx="9" cy="7" r="4" />
-                    <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-                    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-                  </svg>
-                </span>
-                {!sidebarCollapsed && <span className="sidebar-nav-label">Usuarios y roles</span>}
-              </button>
-            )}
-          </nav>
+    <div className={`app-layout ${sidebarCollapsed ? 'is-collapsed' : ''}`}>
+      <aside className={`app-sidebar ${sidebarCollapsed ? 'collapsed' : ''}`} aria-label="Navegación principal">
+        <div className="sidebar-header">
+          <button
+            type="button"
+            className="sidebar-brand"
+            onClick={() => setSection('dashboard')}
+            title="Ir al resumen"
+          >
+            <span className="sidebar-brand-badge" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                {BOX_PATHS}
+              </svg>
+            </span>
+            <span className="sidebar-brand-text">
+              <span className="sidebar-brand-title">Shalom</span>
+              <span className="sidebar-brand-subtitle">Importaciones</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="sidebar-collapse-btn"
+            onClick={toggleSidebar}
+            title={sidebarCollapsed ? 'Expandir menú' : 'Contraer menú'}
+            aria-label={sidebarCollapsed ? 'Expandir menú' : 'Contraer menú'}
+            aria-expanded={!sidebarCollapsed}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M9 4v16" />
+              {sidebarCollapsed ? <path d="m13 10 2 2-2 2" /> : <path d="m16 10-2 2 2 2" />}
+            </svg>
+          </button>
         </div>
 
-        {/* Información del Usuario y Cierre de Sesión */}
-        {sidebarCollapsed ? (
-          <div className="sidebar-footer">
-            <div
-              className="sidebar-user-avatar"
-              title={`${profile?.nombre_completo ?? user.email ?? ''} (${profile?.roles?.join(', ') || 'Sin rol'})`}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
-                <circle cx="12" cy="7" r="4" />
-              </svg>
+        <nav className="sidebar-nav">
+          {groups.map((group, gi) => (
+            <div className="sidebar-group" key={group.label ?? `g${gi}`}>
+              {group.label && <span className="sidebar-group-label">{group.label}</span>}
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`sidebar-nav-item ${section === item.id ? 'active' : ''}`}
+                  onClick={() => setSection(item.id)}
+                  title={sidebarCollapsed ? item.label : item.hint}
+                  aria-current={section === item.id ? 'page' : undefined}
+                >
+                  <span className="sidebar-nav-icon">{item.icon}</span>
+                  <span className="sidebar-nav-label">{item.label}</span>
+                </button>
+              ))}
             </div>
-            <button
-              type="button"
-              className="sidebar-logout-btn-mini"
-              onClick={() => void signOut()}
-              title="Cerrar sesión"
-              aria-label="Cerrar sesión"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-                <polyline points="16 17 21 12 16 7" />
-                <line x1="21" y1="12" x2="9" y2="12" />
-              </svg>
-            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          <div className="sidebar-user" title={`${displayName} · ${roleLabel}`}>
+            <span className="sidebar-user-avatar" aria-hidden="true">
+              {initialsOf(displayName)}
+            </span>
+            <span className="sidebar-user-info">
+              <span className="sidebar-user-name">{displayName}</span>
+              <span className="sidebar-user-role">{roleLabel}</span>
+            </span>
           </div>
-        ) : (
-          <div className="sidebar-footer">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-              <div className="sidebar-user-avatar" title={profile?.nombre_completo ?? user.email ?? ''}>
-                {(profile?.nombre_completo || user.email || 'U')[0].toUpperCase()}
-              </div>
-              <div className="sidebar-user-info" style={{ flex: 1, minWidth: 0 }}>
-                <span className="sidebar-user-name" title={profile?.nombre_completo ?? user.email ?? ''}>
-                  {profile?.nombre_completo ?? user.email}
-                </span>
-                <span className="sidebar-user-role" title={profile?.roles?.join(', ')}>
-                  {profile?.roles?.length ? profile.roles.join(', ') : 'Sin rol'}
-                </span>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="sidebar-logout-btn"
-              onClick={() => void signOut()}
-              title="Cerrar sesión actual"
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-                <polyline points="16 17 21 12 16 7" />
-                <line x1="21" y1="12" x2="9" y2="12" />
-              </svg>
-              <span>Cerrar sesión</span>
-            </button>
-          </div>
-        )}
+          <button
+            type="button"
+            className="sidebar-logout-btn"
+            onClick={() => void signOut()}
+            title="Cerrar sesión"
+            aria-label="Cerrar sesión"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+              <polyline points="16 17 21 12 16 7" />
+              <line x1="21" y1="12" x2="9" y2="12" />
+            </svg>
+            <span className="sidebar-logout-label">Cerrar sesión</span>
+          </button>
+        </div>
       </aside>
 
-      {/* Espacio Central de Trabajo (skill_design.md) */}
       <div className="app-main">
-        {/* Cabecera Superior: breadcrumb, selector de contexto, acciones */}
         <header className="app-header">
-          <div className="breadcrumb-bar">
-            <span>Inicio</span>
-            <span aria-hidden="true">/</span>
-            <span className="breadcrumb-active">{breadcrumbText}</span>
-          </div>
+          <nav className="breadcrumb-bar" aria-label="Ruta">
+            {section === 'dashboard' ? (
+              <span className="breadcrumb-active" aria-current="page">Inicio</span>
+            ) : (
+              <>
+                <button type="button" className="breadcrumb-link" onClick={() => setSection('dashboard')}>
+                  Inicio
+                </button>
+                <span className="breadcrumb-sep" aria-hidden="true">/</span>
+                {activeGroup && (
+                  <>
+                    <span className="breadcrumb-group">{activeGroup}</span>
+                    <span className="breadcrumb-sep" aria-hidden="true">/</span>
+                  </>
+                )}
+                <span className="breadcrumb-active" aria-current="page">{SECTION_TITLES[section]}</span>
+              </>
+            )}
+          </nav>
 
           <div className="header-actions">
-            <div className="operational-status-pill">
+            <span className="header-date">{todayLabel}</span>
+            <span className={`connection-status ${online ? 'is-online' : 'is-offline'}`} role="status">
               <span className="status-dot" aria-hidden="true" />
-              <span>Operativo en línea</span>
-            </div>
+              {online ? 'Conectado' : 'Sin conexión'}
+            </span>
             <ThemeToggle showLabel={false} />
           </div>
         </header>
 
-        {/* Contenedor de la Vista Activa */}
         <main className="app-workspace">
           {section === 'productos' ? (
-            <ProductsPage onBack={() => setSection('dashboard')} />
+            <ProductsPage key={productsTab} initialTab={productsTab} onBack={() => setSection('dashboard')} />
           ) : section === 'inventario' ? (
             <InventoryPage onBack={() => setSection('dashboard')} onGoToMovements={() => setSection('movimientos')} />
           ) : section === 'movimientos' ? (
             <MovementsPage onBack={() => setSection('dashboard')} />
+          ) : section === 'despachos' ? (
+            <DespachosConstruccionPage
+              onGoToAgencies={() => {
+                setProductsTab('agencias')
+                setSection('productos')
+              }}
+            />
           ) : section === 'recepciones' ? (
             <ReceptionsPage
               onBack={() => setSection('dashboard')}
@@ -390,10 +434,7 @@ export default function App() {
           ) : section === 'auditorias' ? (
             <AuditsPage onBack={() => setSection('dashboard')} />
           ) : section === 'ordenes' ? (
-            <ProjectionsPage
-              onBack={() => setSection('dashboard')}
-              onOpenReceptions={() => setSection('recepciones')}
-            />
+            <ProjectionsPage onBack={() => setSection('dashboard')} onOpenReceptions={() => setSection('recepciones')} />
           ) : section === 'contenedores' ? (
             <ContainersPage
               onBack={() => setSection('dashboard')}

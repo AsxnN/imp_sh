@@ -92,16 +92,16 @@ export function leerRegla(rule: Rule | null | undefined): CalculoPaleta & { tipo
   return { ...calc, tipoEmpaque: rule?.tipo_empaque || 'CAJA' }
 }
 
-/** Una línea legible del empaque, p. ej. "20 u/paquete · 11 paquetes por fila · 9 filas". */
+/** Una línea legible del empaque, p. ej. "20 u/paquete, 11 paquetes por fila, 9 filas". */
 export function describirEmpaque(rule: Rule | null | undefined, modo?: ModoManejoCodigo | null): string {
   if (!rule) return 'Sin empaque asignado'
   const r = leerRegla(rule)
   const singular = nombreEmpaque(r.tipoEmpaque, 1)
-  const plural = nombreEmpaque(r.tipoEmpaque, 2)
+  const porFila = nombreEmpaque(r.tipoEmpaque, r.empaquesPorFila)
   if (normalizarModo(modo) === 'PICKING_CAJA') {
     return `${r.unidadesPorEmpaque} u/${singular}`
   }
-  return `${r.unidadesPorEmpaque} u/${singular} · ${r.empaquesPorFila} ${plural} por fila · ${r.filasPorPaleta} filas`
+  return `${r.unidadesPorEmpaque} u/${singular}, ${r.empaquesPorFila} ${porFila} por fila, ${r.filasPorPaleta} ${r.filasPorPaleta === 1 ? "fila" : "filas"}`
 }
 
 export function formatoNumero(n: number): string {

@@ -13,6 +13,12 @@ interface ProjectionMonthRangeBarProps {
   onOpenAddMonthModal: () => void
 }
 
+const PRESETS: Array<[preset: 'quarter' | 'semester' | 'all', label: string, n: number | null]> = [
+  ['quarter', 'Últimos 3', 3],
+  ['semester', 'Últimos 6', 6],
+  ['all', 'Todo el histórico', null]
+]
+
 export function ProjectionMonthRangeBar({
   activeTemplate,
   activeMonthsInAverage,
@@ -25,222 +31,97 @@ export function ProjectionMonthRangeBar({
   onSetQuickMonthPreset,
   onOpenAddMonthModal
 }: ProjectionMonthRangeBarProps) {
-  if (!activeTemplate?.columnas_meses || activeTemplate.columnas_meses.length === 0) {
-    return null
-  }
+  const meses = activeTemplate?.columnas_meses ?? []
+  if (meses.length === 0) return null
+
+  const iIni = meses.indexOf(startMonth)
+  const iFin = meses.indexOf(endMonth)
+  // Un preajuste está en uso si el rango coincide con los últimos N meses
+  const presetActivo = PRESETS.find(([, , n]) =>
+    n === null ? iIni === 0 && iFin === meses.length - 1 : iFin === meses.length - 1 && iFin - iIni + 1 === n
+  )?.[0]
+
+  const n = activeMonthsInAverage.length
 
   return (
-    <div
-      style={{
-        background: 'var(--color-surface)',
-        border: '1px solid var(--color-border)',
-        borderRadius: '6px',
-        padding: '14px 18px',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '12px'
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '12px'
-        }}
-      >
+    <section className="pb-bar" aria-labelledby="pb-range-title">
+      <div className="pb-head">
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span
-              style={{
-                display: 'inline-block',
-                width: '8px',
-                height: '8px',
-                borderRadius: '50%',
-                backgroundColor: 'var(--color-brand)'
-              }}
-            />
-            <h3
-              style={{
-                margin: 0,
-                fontSize: '15px',
-                fontWeight: 600,
-                color: 'var(--color-text-primary)'
-              }}
-            >
-              Rango de meses para cálculo de promedio mensual
-            </h3>
-          </div>
-          <p
-            style={{
-              margin: '3px 0 0 16px',
-              fontSize: '13px',
-              color: 'var(--color-text-secondary)'
-            }}
-          >
-            Indica de qué mes a qué mes se calculará el consumo promedio de cada producto:
-          </p>
+          <h2 id="pb-range-title" className="pb-title">
+            Meses del promedio
+          </h2>
+          <p className="mp-sub">El consumo mensual de cada producto se promedia con estos meses.</p>
         </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '8px',
-              padding: '4px 10px',
-              borderRadius: '4px',
-              background: 'var(--color-brand-soft)',
-              color: 'var(--color-brand-deep-text)',
-              fontSize: '13px',
-              fontWeight: 600
-            }}
-          >
-            <span>{activeMonthsInAverage.length} meses en promedio:</span>
-            <span style={{ fontWeight: 500, color: 'var(--color-brand)' }}>
-              {activeMonthsInAverage.join(', ')}
-            </span>
-          </div>
-
-          {!isOrderLocked && (
-            <button
-              type="button"
-              className="button secondary button-sm"
-              onClick={onOpenAddMonthModal}
-              title="Añadir una columna de mes adicional hacia adelante"
-              style={{ fontWeight: 600 }}
-            >
-              + Agregar meses
-            </button>
-          )}
-        </div>
+        <span className={`pf-level ${n > 0 ? 'is-brand' : 'is-warning'}`}>
+          {n === 0 ? 'Ningún mes en el promedio' : `${n} ${n === 1 ? 'mes' : 'meses'}: ${activeMonthsInAverage.join(', ')}`}
+        </span>
+        {!isOrderLocked && (
+          <button type="button" className="btn-detail" onClick={onOpenAddMonthModal}>
+            Agregar meses
+          </button>
+        )}
       </div>
 
-      {/* Selectores de Mes Desde / Hasta y Presets */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '14px',
-          paddingTop: '6px',
-          borderTop: '1px solid #EEF3F5'
-        }}
-      >
-        {/* Desde mes */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <label style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-text-primary)' }}>
-            Desde:
-          </label>
+      <div className="pb-controls">
+        <label className="pb-field">
+          Desde
           <select
+            className="mp-select"
             value={startMonth}
+            disabled={isOrderLocked}
             onChange={(e) => void onApplyMonthRange(e.target.value, endMonth, ignoreZeroMonths)}
-            style={{
-              padding: '6px 10px',
-              border: '1px solid var(--color-border)',
-              borderRadius: '4px',
-              background: 'var(--color-surface)',
-              fontFamily: 'var(--font-body)',
-              fontSize: '13px',
-              fontWeight: 600,
-              color: 'var(--color-text-primary)'
-            }}
           >
-            {activeTemplate.columnas_meses.map((m) => (
-              <option key={`start_${m}`} value={m}>
+            {meses.map((m, i) => (
+              <option key={`ini-${m}`} value={m} disabled={iFin >= 0 && i > iFin}>
                 {m}
               </option>
             ))}
           </select>
-        </div>
-
-        {/* Hasta mes */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <label style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-text-primary)' }}>
-            Hasta:
-          </label>
+        </label>
+        <label className="pb-field">
+          Hasta
           <select
+            className="mp-select"
             value={endMonth}
+            disabled={isOrderLocked}
             onChange={(e) => void onApplyMonthRange(startMonth, e.target.value, ignoreZeroMonths)}
-            style={{
-              padding: '6px 10px',
-              border: '1px solid var(--color-border)',
-              borderRadius: '4px',
-              background: 'var(--color-surface)',
-              fontFamily: 'var(--font-body)',
-              fontSize: '13px',
-              fontWeight: 600,
-              color: 'var(--color-text-primary)'
-            }}
           >
-            {activeTemplate.columnas_meses.map((m) => (
-              <option key={`end_${m}`} value={m}>
+            {meses.map((m, i) => (
+              <option key={`fin-${m}`} value={m} disabled={iIni >= 0 && i < iIni}>
                 {m}
               </option>
             ))}
           </select>
-        </div>
-
-        {/* Presets Rápidos */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginRight: '2px' }}>
-            Preajustes:
+        </label>
+        {!isOrderLocked && (
+          <div className="mp-segmented" role="group" aria-label="Rangos rápidos">
+            {PRESETS.map(([preset, label]) => (
+              <button
+                key={preset}
+                type="button"
+                aria-pressed={presetActivo === preset}
+                onClick={() => onSetQuickMonthPreset(preset)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        <label className="mp-check pb-zero">
+          <input
+            type="checkbox"
+            checked={ignoreZeroMonths}
+            disabled={isOrderLocked}
+            onChange={(e) => void onApplyMonthRange(startMonth, endMonth, e.target.checked)}
+          />
+          <span>No contar meses en cero</span>
+        </label>
+        {isUpdatingMonthRange && (
+          <span className="pb-status" role="status">
+            Recalculando…
           </span>
-          <button
-            type="button"
-            className="button secondary button-sm"
-            onClick={() => onSetQuickMonthPreset('quarter')}
-            title="Calcular con los últimos 3 meses históricos"
-          >
-            Último trimestre
-          </button>
-          <button
-            type="button"
-            className="button secondary button-sm"
-            onClick={() => onSetQuickMonthPreset('semester')}
-            title="Calcular con los últimos 6 meses históricos"
-          >
-            Último semestre
-          </button>
-          <button
-            type="button"
-            className="button secondary button-sm"
-            onClick={() => onSetQuickMonthPreset('all')}
-            title="Calcular con todo el histórico disponible"
-          >
-            Todo el histórico
-          </button>
-        </div>
-
-        {/* Opción ignorar ceros */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginLeft: 'auto' }}>
-          <label
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              fontSize: '13px',
-              color: 'var(--color-text-primary)',
-              cursor: 'pointer'
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={ignoreZeroMonths}
-              onChange={(e) =>
-                void onApplyMonthRange(startMonth, endMonth, e.target.checked)
-              }
-            />
-            Ignorar meses con consumo cero
-          </label>
-          {isUpdatingMonthRange && (
-            <span style={{ fontSize: '12px', color: 'var(--color-brand)' }}>
-              Recalculando...
-            </span>
-          )}
-        </div>
+        )}
       </div>
-    </div>
+    </section>
   )
 }

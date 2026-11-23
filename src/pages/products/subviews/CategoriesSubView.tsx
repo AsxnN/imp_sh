@@ -1,31 +1,53 @@
-import { useState, type FormEvent } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { logCatalogChange } from '../../../lib/audit'
-import { MODOS_ACTIVOS, MODO_INFO } from '../empaque'
+import { MODOS_ACTIVOS, MODO_INFO, normalizarModo, type ModoActivo } from '../empaque'
 import { categoriaRepository } from '../repositories/CategoryRepository'
-import type { Category, ModoManejoCodigo } from '../types'
+import type { Category, ModoManejoCodigo, Product } from '../types'
 
 type Props = {
   categories: Category[]
+  products?: Product[]
   loading: boolean
   onRefresh: () => void
   onError: (msg: string | null) => void
 }
 
-// Solo 3 modos activos (ver empaque.ts). Los demás modos existen en la BD pero están desactivados.
-const MODOS_METADATA: Record<string, { label: string; bg: string; color: string; border: string }> = Object.fromEntries(
-  MODOS_ACTIVOS.map((m) => [
-    m,
-    { label: MODO_INFO[m].label, bg: 'var(--color-brand-soft)', color: 'var(--color-brand)', border: 'var(--color-border)' }
-  ])
-)
-
-export function CategoriesSubView({ categories, loading, onRefresh, onError }: Props) {
+export function CategoriesSubView({ categories, products = [], loading, onRefresh, onError }: Props) {
   const [nombre, setNombre] = useState('')
   const [descripcion, setDescripcion] = useState('')
   const [modoManejo, setModoManejo] = useState<ModoManejoCodigo>('PALETIZADO')
   const [activo, setActivo] = useState(true)
   const [editing, setEditing] = useState<Category | null>(null)
   const [saving, setSaving] = useState(false)
+  const [togglingId, setTogglingId] = useState<string | null>(null)
+
+  // Productos por categoría
+  const productCount = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const p of products) {
+      if (p.id_categoria == null) continue
+      const k = String(p.id_categoria)
+      map.set(k, (map.get(k) ?? 0) + 1)
+    }
+    return map
+  }, [products])
+
+  // Categorías agrupadas por modo de manejo, activas primero y por nombre
+  const groups = useMemo(
+    () =>
+      MODOS_ACTIVOS.map((modo) => ({
+        modo,
+        items: categories
+          .filter((c) => normalizarModo(c.modo_manejo) === modo)
+          .sort((a, b) =>
+            (a.activo === false ? 1 : 0) - (b.activo === false ? 1 : 0) || a.nombre.localeCompare(b.nombre, 'es')
+          ),
+      })),
+    [categories]
+  )
+
+  const editingCount = editing ? productCount.get(String(editing.id_categoria)) ?? 0 : 0
+  const modeChanged = editing !== null && normalizarModo(editing.modo_manejo) !== normalizarModo(modoManejo)
 
   async function handleSave(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -69,7 +91,7 @@ export function CategoriesSubView({ categories, loading, onRefresh, onError }: P
       resetForm()
       onRefresh()
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Error inesperado al guardar categoría.'
+      const msg = err instanceof Error ? err.message : 'No se pudo guardar la categoría.'
       onError(msg)
     } finally {
       setSaving(false)
@@ -80,7 +102,7 @@ export function CategoriesSubView({ categories, loading, onRefresh, onError }: P
     setEditing(cat)
     setNombre(cat.nombre)
     setDescripcion(cat.descripcion ?? '')
-    setModoManejo(cat.modo_manejo || 'PALETIZADO')
+    setModoManejo(normalizarModo(cat.modo_manejo))
     setActivo(cat.activo !== false)
   }
 
@@ -94,6 +116,7 @@ export function CategoriesSubView({ categories, loading, onRefresh, onError }: P
 
   async function toggleActivo(cat: Category) {
     const nuevoEstado = !(cat.activo !== false)
+    setTogglingId(String(cat.id_categoria))
     try {
       await categoriaRepository.cambiarEstado(cat.id_categoria, nuevoEstado)
       await logCatalogChange({
@@ -105,34 +128,98 @@ export function CategoriesSubView({ categories, loading, onRefresh, onError }: P
       })
       onRefresh()
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Error al cambiar estado de la categoría.'
+      const msg = err instanceof Error ? err.message : 'No se pudo cambiar el estado de la categoría.'
       onError(msg)
+    } finally {
+      setTogglingId(null)
     }
   }
 
   return (
-    <section className="panel master-section">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div>
-          <h3>Categorías</h3>
-          <p className="muted">Cada categoría define el modo de manejo de sus productos: paletizado, por caja o serializado.</p>
-        </div>
+    <section className="mc-view">
+      {/* Lista agrupada por modo de manejo */}
+      <div className="mc-groups">
+        {loading ? (
+          <p className="mp-state">Cargando categorías…</p>
+        ) : categories.length === 0 ? (
+          <div className="mp-state mp-state-empty">
+            <p>Aún no hay categorías. Crea la primera con el formulario.</p>
+          </div>
+        ) : (
+          groups.map((g) => (
+            <section key={g.modo} className="mc-group" aria-labelledby={`mc-${g.modo}`}>
+              <header className="mc-group-head">
+                <h2 id={`mc-${g.modo}`} className="mc-group-title">
+                  {MODO_INFO[g.modo].label}
+                  <span className="tab-count">{g.items.length}</span>
+                </h2>
+                <p className="mc-group-sub">{MODO_INFO[g.modo].resumen}</p>
+              </header>
+
+              {g.items.length === 0 ? (
+                <p className="mc-group-empty">Ninguna categoría usa este modo.</p>
+              ) : (
+                <ul className="mc-list">
+                  {g.items.map((c) => {
+                    const inactiva = c.activo === false
+                    const count = productCount.get(String(c.id_categoria)) ?? 0
+                    const isEditing = editing?.id_categoria === c.id_categoria
+                    return (
+                      <li
+                        key={c.id_categoria}
+                        className={`mc-row${inactiva ? ' is-inactive' : ''}${isEditing ? ' is-editing' : ''}`}
+                      >
+                        <div className="mc-row-body">
+                          <span className="mc-row-name">
+                            {c.nombre}
+                            {inactiva && <span className="mc-tag">Inactiva</span>}
+                          </span>
+                          <span className="mc-row-desc">{c.descripcion || 'Sin descripción'}</span>
+                        </div>
+                        <span className="mc-row-count">
+                          {count} {count === 1 ? 'producto' : 'productos'}
+                        </span>
+                        <div className="mc-row-actions">
+                          <button className="btn-detail" type="button" onClick={() => startEdit(c)}>
+                            Editar
+                          </button>
+                          <button
+                            className="btn-detail"
+                            type="button"
+                            disabled={togglingId === String(c.id_categoria)}
+                            onClick={() => void toggleActivo(c)}
+                          >
+                            {inactiva ? 'Activar' : 'Desactivar'}
+                          </button>
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </section>
+          ))
+        )}
       </div>
 
-      <form className="category-form" onSubmit={handleSave} style={{ marginTop: '16px' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '14px' }}>
+      {/* Formulario lateral */}
+      <aside className="mc-form-panel" aria-labelledby="mc-form-title">
+        <h2 id="mc-form-title" className="mc-form-title">
+          {editing ? `Editar ${editing.nombre}` : 'Nueva categoría'}
+        </h2>
+        <form className="mc-form" onSubmit={handleSave}>
           <label>
-            Nombre (obligatorio y único)
+            Nombre
             <input
               value={nombre}
               onChange={(e) => setNombre(e.target.value)}
-              placeholder="Ej. MAQUINARIA PESADA"
+              placeholder="Ej. Maquinaria pesada"
               required
             />
           </label>
 
           <label>
-            Descripción (obligatoria)
+            Descripción
             <input
               value={descripcion}
               onChange={(e) => setDescripcion(e.target.value)}
@@ -141,118 +228,47 @@ export function CategoriesSubView({ categories, loading, onRefresh, onError }: P
             />
           </label>
 
-          <label>
-            Modo de manejo
-            <select
-              value={modoManejo}
-              onChange={(e) => setModoManejo(e.target.value as ModoManejoCodigo)}
-            >
-              {MODOS_ACTIVOS.map((m) => (
-                <option key={m} value={m}>
-                  {MODO_INFO[m].label}
-                </option>
-              ))}
-            </select>
-            <span style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)', fontWeight: 400 }}>
-              {MODO_INFO[modoManejo as keyof typeof MODO_INFO]?.resumen ?? 'Modo desactivado: elige uno de los 3 modos vigentes.'}
-            </span>
-          </label>
-        </div>
+          <fieldset className="mc-modes">
+            <legend>Cómo se manejan sus productos</legend>
+            {MODOS_ACTIVOS.map((m: ModoActivo) => (
+              <label key={m} className={`mc-mode${normalizarModo(modoManejo) === m ? ' is-selected' : ''}`}>
+                <input
+                  type="radio"
+                  name="modo"
+                  value={m}
+                  checked={normalizarModo(modoManejo) === m}
+                  onChange={() => setModoManejo(m)}
+                />
+                <span className="mc-mode-title">{MODO_INFO[m].label}</span>
+                <span className="mc-mode-text">{MODO_INFO[m].resumen}</span>
+              </label>
+            ))}
+          </fieldset>
 
-        <label className="check" style={{ marginTop: '10px' }}>
-          <input
-            type="checkbox"
-            checked={activo}
-            onChange={(e) => setActivo(e.target.checked)}
-          />
-          Categoría activa en el sistema
-        </label>
-
-        <div className="form-actions" style={{ marginTop: '14px' }}>
-          <button className="button" disabled={saving}>
-            {saving ? 'Guardando…' : editing ? 'Guardar cambios' : 'Crear categoría'}
-          </button>
-          {editing && (
-            <button className="button secondary" type="button" onClick={resetForm}>
-              Cancelar edición
-            </button>
+          {modeChanged && editingCount > 0 && (
+            <p className="mc-warning" role="status">
+              Esta categoría tiene {editingCount} {editingCount === 1 ? 'producto' : 'productos'}. Al cambiar el modo
+              cambia cómo se reciben y se guardan; revisa sus reglas de empaque después.
+            </p>
           )}
-        </div>
-      </form>
 
-      <div style={{ marginTop: '28px' }}>
-        <h4>Categorías registradas ({categories.length})</h4>
-        {loading ? (
-          <p className="muted">Cargando categorías…</p>
-        ) : categories.length === 0 ? (
-          <p className="empty-state">No hay categorías registradas.</p>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Nombre</th>
-                  <th>Descripción</th>
-                  <th>Modo de manejo</th>
-                  <th>Estado</th>
-                  <th>Acciones</th>
-                </tr>
-              </thead>
-              <tbody>
-                {categories.map((c) => {
-                  const modo = c.modo_manejo || 'PALETIZADO'
-                  return (
-                    <tr key={c.id_categoria}>
-                      <td><strong>{c.nombre}</strong></td>
-                      <td>{c.descripcion || '—'}</td>
-                      <td>
-                        {(() => {
-                          const meta = MODOS_METADATA[modo] || {
-                            label: modo,
-                            bg: 'var(--color-brand-soft)',
-                            color: 'var(--color-brand)',
-                            border: 'var(--color-border)'
-                          }
-                          return (
-                            <span
-                              className="category-pill"
-                              style={{
-                                background: meta.bg,
-                                color: meta.color,
-                                borderColor: meta.border
-                              }}
-                            >
-                              {meta.label}
-                            </span>
-                          )
-                        })()}
-                      </td>
-                      <td>
-                        <span className={c.activo !== false ? 'category-pill' : 'category-pill muted'}>
-                          {c.activo !== false ? 'Activo' : 'Inactivo'}
-                        </span>
-                      </td>
-                      <td>
-                        <button className="btn-detail" type="button" onClick={() => startEdit(c)}>
-                          Editar
-                        </button>
-                        <button
-                          className="btn-detail"
-                          style={{ marginLeft: '6px' }}
-                          type="button"
-                          onClick={() => void toggleActivo(c)}
-                        >
-                          {c.activo !== false ? 'Desactivar' : 'Activar'}
-                        </button>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+          <label className="mp-check">
+            <input type="checkbox" checked={activo} onChange={(e) => setActivo(e.target.checked)} />
+            <span>Disponible para productos nuevos</span>
+          </label>
+
+          <div className="mc-form-actions">
+            <button className="button" type="submit" disabled={saving}>
+              {saving ? 'Guardando…' : editing ? 'Guardar cambios' : 'Crear categoría'}
+            </button>
+            {editing && (
+              <button className="button secondary" type="button" onClick={resetForm}>
+                Cancelar
+              </button>
+            )}
           </div>
-        )}
-      </div>
+        </form>
+      </aside>
     </section>
   )
 }

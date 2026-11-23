@@ -174,6 +174,12 @@ export interface ProjectionOrderSnapshot {
   fecha_aprobacion?: string
 }
 
+/** Lo que se adjunta al aprobar: el n.° y la foto o PDF de la OC del ERP */
+export interface OcErpEvidencia {
+  numero_oc_erp: string
+  oc_erp_path: string
+}
+
 export interface ProjectionOrder {
   id_orden: number
   numero_orden: string
@@ -192,6 +198,11 @@ export interface ProjectionOrder {
   approval_summary?: any[]
   isLocked?: boolean
   fecha_aprobacion?: string
+  /** Evidencia de la orden de compra registrada en el ERP (MOD-06) */
+  numero_oc_erp?: string | null
+  oc_erp_path?: string | null
+  aprobado_por_nombre?: string | null
+  fecha_aprobacion_db?: string | null
   proveedor?: {
     id_proveedor: number
     razon_social: string

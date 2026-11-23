@@ -1,6 +1,5 @@
 export { MovementsPage } from './MovementsPage'
 export { MovementsKpiStrip } from './MovementsKpiStrip'
-export { MovementWarehouseSelectorBar } from './MovementWarehouseSelectorBar'
 export { TransferOrDispatchSubView } from './subviews/TransferOrDispatchSubView'
 export { ActivePalletsSubView } from './subviews/ActivePalletsSubView'
 export { MovementHistorySubView } from './subviews/MovementHistorySubView'

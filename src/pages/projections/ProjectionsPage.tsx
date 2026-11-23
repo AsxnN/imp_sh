@@ -14,6 +14,7 @@ import {
   type ApprovedItemRow
 } from './subviews/ProjectionSummaryApprovalSubView'
 import { ProjectionMatrixSubView } from './subviews/ProjectionMatrixSubView'
+import type { OcErpDraft } from './components/OcErpEvidence'
 import { NewOrderModal } from './modals/NewOrderModal'
 import { ExcelImportModal } from './modals/ExcelImportModal'
 import { GlobalParametersModal } from './modals/GlobalParametersModal'
@@ -533,7 +534,7 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
     setViewMode('approval_summary')
   }
 
-  const handleConfirmApprovalAndEmit = async (approvedRows: ApprovedItemRow[]) => {
+  const handleConfirmApprovalAndEmit = async (approvedRows: ApprovedItemRow[], ocErp: OcErpDraft) => {
     if (!selectedOrder) return
 
     const approvedRowsWithPurchase = approvedRows.filter((r) => r.cantidad_aprobada > 0)
@@ -568,14 +569,27 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
         estado_critico: 'OPTIMO' as const
       }))
 
+      // 1. Subir la foto o PDF de la OC del ERP (la base exige que exista antes de pasar a tránsito)
+      if (!ocErp.file || !ocErp.numero.trim()) {
+        throw new Error('Falta el n.° o la foto de la orden de compra del ERP.')
+      }
+      const ocPath = await projectionService.uploadOcErp(ocErp.file, selectedOrder.numero_orden)
+
+      // 2. Emitir la orden con el respaldo en el mismo paso
       const res = await projectionService.createImportOrderFromProjection(
         selectedOrder.numero_orden,
         selectedOrder.tipo_contenedor || '40FT',
-        rowsForOrder
+        rowsForOrder,
+        { numero_oc_erp: ocErp.numero.trim().toUpperCase(), oc_erp_path: ocPath }
       )
 
       if (!res.success) {
-        throw new Error(res.error || 'Error al emitir la orden.')
+        const msg = res.error || 'Error al emitir la orden.'
+        throw new Error(
+          msg.includes('numero_oc_erp_key')
+            ? `El n.° de OC ${ocErp.numero.trim().toUpperCase()} ya respalda otra orden. Revisa el número en el ERP.`
+            : msg
+        )
       }
 
       const updatedSnapshot = {
@@ -1212,8 +1226,7 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
 
   // Eliminar columna personalizada
   const handleDeleteCustomColumn = async (colId: string, colName: string) => {
-    if (!window.confirm(`¿Confirmas eliminar la columna calculada "${colName}" de esta proyección?`))
-      return
+    // La confirmación la pide el editor de fórmulas antes de llamar aquí
     if (!activeTemplate) return
 
     const updatedCols = (activeTemplate.columnas_personalizadas || []).filter((c) => c.id !== colId)
@@ -1582,40 +1595,20 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
   // VISTA 1: LISTADO DE ÓRDENES GUARDADAS
   if (viewMode === 'list') {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+      <div className="mo-wrap">
         {errorMsg && (
-          <div
-            className="notice"
-            role="alert"
-            style={{
-              borderColor: 'var(--color-danger)',
-              backgroundColor: 'var(--color-status-red-bg)',
-              color: 'var(--color-danger)'
-            }}
-          >
-            {errorMsg}
+          <div className="notice-bar is-danger" role="alert">
+            <span>{errorMsg}</span>
+            <button type="button" className="notice-bar-close" onClick={() => setErrorMsg(null)}>
+              Cerrar
+            </button>
           </div>
         )}
         {successMsg && (
-          <div
-            className="notice"
-            role="alert"
-            style={{
-              borderColor: 'var(--color-success)',
-              backgroundColor: 'var(--color-status-green-bg)',
-              color: 'var(--color-success)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center'
-            }}
-          >
+          <div className="notice-bar is-success" role="status">
             <span>{successMsg}</span>
-            <button
-              type="button"
-              onClick={() => setSuccessMsg(null)}
-              style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'inherit' }}
-            >
-              ✕
+            <button type="button" className="notice-bar-close" onClick={() => setSuccessMsg(null)}>
+              Cerrar
             </button>
           </div>
         )}

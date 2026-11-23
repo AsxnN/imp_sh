@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
+import { useEscape } from '../../../lib/useEscape'
 
 /** Códigos de mes usados en toda la proyección (mismos que genera la carga de Excel). */
 export const MESES: { codigo: string; nombre: string }[] = [
@@ -40,19 +41,19 @@ interface AddMonthModalProps {
   onAdd: (months: string[]) => Promise<void> | void
 }
 
-export function AddMonthModal({ isOpen, onClose, existingMonths, isAdding, onAdd }: AddMonthModalProps) {
-  const [seleccion, setSeleccion] = useState<string[]>([])
+export function AddMonthModal(props: AddMonthModalProps) {
+  if (!props.isOpen) return null
+  return <AddMonthForm {...props} />
+}
 
-  useEffect(() => {
-    if (isOpen) setSeleccion([])
-  }, [isOpen])
+function AddMonthForm({ onClose, existingMonths, isAdding, onAdd }: AddMonthModalProps) {
+  const [seleccion, setSeleccion] = useState<string[]>([])
+  useEscape(() => !isAdding && onClose())
 
   const existentes = useMemo(() => new Set(existingMonths.map((m) => (m === 'SEP' ? 'SET' : m))), [existingMonths])
-
-  // Primer mes de referencia para el orden cronológico
   const referencia = existingMonths[0]
 
-  // Atajo: los N meses anteriores al mes actual (los últimos cerrados)
+  // Los N meses anteriores al mes actual (los últimos cerrados)
   const ultimosMeses = (n: number) => {
     const actual = new Date().getMonth()
     return Array.from({ length: n }, (_, i) => MESES[(actual - n + i + 12) % 12].codigo)
@@ -61,8 +62,7 @@ export function AddMonthModal({ isOpen, onClose, existingMonths, isAdding, onAdd
   // Siguiente mes después del último existente
   const siguiente = useMemo(() => {
     if (existingMonths.length === 0) return null
-    const ultimo = existingMonths[existingMonths.length - 1]
-    const idx = indice(ultimo)
+    const idx = indice(existingMonths[existingMonths.length - 1])
     if (idx < 0) return null
     const cod = MESES[(idx + 1) % 12].codigo
     return existentes.has(cod) ? null : cod
@@ -72,60 +72,49 @@ export function AddMonthModal({ isOpen, onClose, existingMonths, isAdding, onAdd
     if (existentes.has(codigo)) return
     setSeleccion((prev) => (prev.includes(codigo) ? prev.filter((m) => m !== codigo) : [...prev, codigo]))
   }
-
   const aplicarAtajo = (codigos: string[]) => setSeleccion(codigos.filter((c) => !existentes.has(c)))
-
   const resultado = ordenarMeses([...existingMonths, ...seleccion], referencia ?? ordenarMeses(seleccion)[0])
-
-  if (!isOpen) return null
 
   return (
     <div className="modal-overlay" onClick={() => !isAdding && onClose()}>
       <div
-        className="modal-window"
+        className="modal-window pf-window loc-modal am-modal"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-month-title"
-        style={{ maxWidth: '560px' }}
       >
-        <div className="modal-header">
-          <div>
-            <h3 id="add-month-title">Agregar meses de consumo</h3>
-            <p className="muted" style={{ margin: '4px 0 0', fontSize: '14px' }}>
-              Elige uno o varios meses. Se agregan como columnas en orden cronológico.
-            </p>
+        <header className="pf-head">
+          <div className="pf-head-main">
+            <h2 id="add-month-title" className="pf-title">
+              Agregar meses de consumo
+            </h2>
+            <p className="loc-modal-sub">Cada mes es una columna nueva de la matriz, en orden cronológico.</p>
           </div>
-          <button type="button" className="modal-close-btn" onClick={onClose} disabled={isAdding} aria-label="Cerrar">
-            ✕
+          <button type="button" className="button secondary button-sm" onClick={onClose} disabled={isAdding}>
+            Cerrar
           </button>
-        </div>
+        </header>
 
-        <div className="product-form">
-          {/* Atajos */}
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' }}>
+        <div className="mc-form pf-section">
+          <div className="pb-actions" role="group" aria-label="Elegir rápido">
             {siguiente && (
               <button type="button" className="btn-detail" onClick={() => aplicarAtajo([siguiente])}>
-                Siguiente mes ({siguiente})
+                El siguiente ({siguiente})
               </button>
             )}
-            <button type="button" className="btn-detail" onClick={() => aplicarAtajo(ultimosMeses(3))}>
-              Últimos 3 meses
-            </button>
-            <button type="button" className="btn-detail" onClick={() => aplicarAtajo(ultimosMeses(6))}>
-              Últimos 6 meses
-            </button>
-            <button type="button" className="btn-detail" onClick={() => aplicarAtajo(ultimosMeses(12))}>
-              Últimos 12 meses
-            </button>
+            {[3, 6, 12].map((n) => (
+              <button key={n} type="button" className="btn-detail" onClick={() => aplicarAtajo(ultimosMeses(n))}>
+                Últimos {n}
+              </button>
+            ))}
             {seleccion.length > 0 && (
               <button type="button" className="btn-detail" onClick={() => setSeleccion([])}>
-                Limpiar
+                Quitar selección
               </button>
             )}
           </div>
 
-          {/* Calendario de 12 meses */}
           <div className="month-grid" role="group" aria-label="Meses">
             {MESES.map((m) => {
               const yaEsta = existentes.has(m.codigo)
@@ -138,33 +127,32 @@ export function AddMonthModal({ isOpen, onClose, existingMonths, isAdding, onAdd
                   onClick={() => toggle(m.codigo)}
                   disabled={yaEsta}
                   aria-pressed={marcado}
-                  title={yaEsta ? `${m.nombre} ya está en la tabla` : `Agregar ${m.nombre}`}
                 >
                   <span className="month-cell-code">{m.codigo}</span>
-                  <span className="month-cell-name">{yaEsta ? 'Ya agregado' : m.nombre}</span>
+                  <span className="month-cell-name">{yaEsta ? 'Ya está' : m.nombre}</span>
                 </button>
               )
             })}
           </div>
 
-          {/* Vista previa */}
-          <div className="empaque-jerarquia" style={{ marginTop: '14px' }}>
-            <div className="empaque-total">
-              <span>Columnas de la tabla{seleccion.length > 0 ? ` (+${seleccion.length})` : ''}</span>
-              <strong>{resultado.length > 0 ? resultado.join(' · ') : 'Aún no hay meses'}</strong>
+          <dl className="st-result">
+            <div>
+              <dt>Columnas de la matriz{seleccion.length > 0 ? ` (+${seleccion.length})` : ''}</dt>
+              <dd className="am-months">{resultado.length > 0 ? resultado.join(', ') : 'Aún no hay meses'}</dd>
             </div>
-          </div>
-          <p className="field-help">
-            Cada mes nuevo empieza en 0 para todos los productos; luego escribe los consumos o cárgalos desde el Excel de salidas.
+          </dl>
+          <p className="us-help">
+            Los meses nuevos empiezan en 0 para todos los productos. Luego escribe los consumos o cárgalos desde el Excel
+            de salidas.
           </p>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '16px' }}>
-            <button type="button" className="btn-secondary" onClick={onClose} disabled={isAdding}>
+          <div className="mc-form-actions">
+            <button type="button" className="button secondary" onClick={onClose} disabled={isAdding}>
               Cancelar
             </button>
             <button
               type="button"
-              className="btn-primary"
+              className="button"
               disabled={isAdding || seleccion.length === 0}
               onClick={() => void onAdd(seleccion)}
             >

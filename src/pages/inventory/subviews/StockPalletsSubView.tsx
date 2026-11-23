@@ -1,6 +1,6 @@
 import { Fragment, useMemo, useState } from 'react'
 import type { PalletRecord } from '../../../types/locations'
-import { MODO_INFO, formatoNumero, nombreEmpaque } from '../../products/empaque'
+import { MODO_INFO, formatoNumero, nombreEmpaque, type ModoActivo } from '../../products/empaque'
 import type { UnidadSerializada } from '../../products/types'
 import { calcularPresentacion } from '../presentacion'
 import type { InventoryItem, ProductOption } from '../types'
@@ -19,13 +19,21 @@ type Props = {
   /** Conteo físico absoluto (solo modo Por caja) */
   onAjustarConteo: (productId: number) => void
   onInspectSerial: (product: ProductOption, units: UnidadSerializada[]) => void
+  canOperate?: boolean
 }
 
-const SEMAFORO: Record<string, { label: string; color: string; bg: string; border: string }> = {
-  VERDE: { label: 'Óptimo', color: 'var(--color-success)', bg: 'var(--color-status-green-bg)', border: 'var(--color-status-green-border)' },
-  AMARILLO: { label: 'Stock bajo', color: 'var(--color-warning)', bg: 'var(--color-status-yellow-bg)', border: 'var(--color-status-yellow-border)' },
-  ROJO: { label: 'Crítico', color: 'var(--color-danger)', bg: 'var(--color-status-red-bg)', border: 'var(--color-status-red-border)' }
+type Nivel = 'ROJO' | 'AMARILLO' | 'VERDE'
+
+const NIVEL: Record<Nivel, { label: string; tone: string; orden: number }> = {
+  ROJO: { label: 'Crítico', tone: 'is-danger', orden: 0 },
+  AMARILLO: { label: 'Bajo', tone: 'is-warning', orden: 1 },
+  VERDE: { label: 'Normal', tone: 'is-success', orden: 2 }
 }
+
+/** Rack primero, luego zona de campo, luego sin ubicación. */
+const lugarOrden = (p: PalletRecord) => (p.tipo_ubicacion === 'CAMPO' ? 1 : p.codigo_ubicacion ? 0 : 2)
+
+const nivelDe = (s: string | null | undefined): Nivel => (s === 'VERDE' || s === 'AMARILLO' ? s : 'ROJO')
 
 export function StockPalletsSubView({
   warehouseName,
@@ -38,11 +46,12 @@ export function StockPalletsSubView({
   onToggleShowZeroStock,
   onIngresar,
   onAjustarConteo,
-  onInspectSerial
+  onInspectSerial,
+  canOperate = true
 }: Props) {
   const [search, setSearch] = useState('')
-  const [modoFilter, setModoFilter] = useState<'ALL' | 'PALETIZADO' | 'PICKING_CAJA' | 'SERIALIZADO'>('ALL')
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'VERDE' | 'AMARILLO' | 'ROJO'>('ALL')
+  const [modoFilter, setModoFilter] = useState<'ALL' | ModoActivo>('ALL')
+  const [nivelFilter, setNivelFilter] = useState<'ALL' | Nivel>('ALL')
   const [expanded, setExpanded] = useState<number | null>(null)
 
   const productById = useMemo(() => new Map(allProducts.map((p) => [p.id_producto, p])), [allProducts])
@@ -52,10 +61,13 @@ export function StockPalletsSubView({
       inventory.map((item) => {
         const producto = productById.get(item.id_producto)
         const pallets = activePallets.filter((p) => p.id_producto === item.id_producto)
-        const equipos = (serialUnitsMap.get(item.id_producto) || []).filter((u) => u.estado !== 'DESPACHADA' && u.estado !== 'BAJA')
+        const equipos = (serialUnitsMap.get(item.id_producto) || []).filter(
+          (u) => u.estado !== 'DESPACHADA' && u.estado !== 'BAJA'
+        )
         const pres = calcularPresentacion(item, producto, pallets, equipos.length)
         const stock = Number(item.stock_real) || 0
-        return { item, producto, pres, stock, equipos }
+        const minimo = Number(item.stock_minimo) || 0
+        return { item, producto, pres, stock, minimo, equipos, nivel: nivelDe(item.estado_semaforo) }
       }),
     [inventory, productById, activePallets, serialUnitsMap]
   )
@@ -64,189 +76,245 @@ export function StockPalletsSubView({
   const sinStock = filas.length - conStock.length
   const visibles = showZeroStock ? filas : conStock
 
-  const filtradas = visibles.filter(({ item, pres }) => {
-    if (modoFilter !== 'ALL' && pres.modo !== modoFilter) return false
-    if (statusFilter !== 'ALL' && item.estado_semaforo !== statusFilter) return false
-    const q = search.trim().toLowerCase()
-    if (q && !item.producto?.sku?.toLowerCase().includes(q) && !item.producto?.nombre?.toLowerCase().includes(q)) return false
-    return true
-  })
+  const q = search.trim().toLowerCase()
+  const porTexto = visibles.filter(
+    ({ item }) =>
+      !q || item.producto?.sku?.toLowerCase().includes(q) || item.producto?.nombre?.toLowerCase().includes(q)
+  )
+  const porModo = porTexto.filter((f) => modoFilter === 'ALL' || f.pres.modo === modoFilter)
+
+  const nivelCounts = { ALL: porModo.length, ROJO: 0, AMARILLO: 0, VERDE: 0 }
+  for (const f of porModo) nivelCounts[f.nivel] += 1
+
+  const filtradas = porModo
+    .filter((f) => nivelFilter === 'ALL' || f.nivel === nivelFilter)
+    .sort(
+      (a, b) =>
+        NIVEL[a.nivel].orden - NIVEL[b.nivel].orden ||
+        (a.item.producto?.nombre ?? '').localeCompare(b.item.producto?.nombre ?? '', 'es')
+    )
+
+  const hayFiltros = q !== '' || modoFilter !== 'ALL' || nivelFilter !== 'ALL'
 
   return (
-    <div className="panel" style={{ padding: '20px' }}>
-      <div className="table-controls">
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', flex: 1 }}>
-          <div className="search-group" style={{ flex: '1 1 240px', maxWidth: '360px' }}>
-            <input
-              type="search"
-              placeholder="Buscar por SKU o nombre…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              style={{ width: '100%' }}
-              aria-label="Buscar producto"
-            />
-          </div>
-          <div className="filter-group">
-            <label htmlFor="modo-filter">Modo:</label>
-            <select id="modo-filter" value={modoFilter} onChange={(e) => setModoFilter(e.target.value as typeof modoFilter)}>
-              <option value="ALL">Todos</option>
-              <option value="PALETIZADO">Paletizado</option>
-              <option value="PICKING_CAJA">Por caja</option>
-              <option value="SERIALIZADO">Serializado</option>
-            </select>
-          </div>
-          <div className="filter-group">
-            <label htmlFor="status-filter">Estado:</label>
-            <select id="status-filter" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}>
-              <option value="ALL">Todos</option>
-              <option value="VERDE">Óptimo</option>
-              <option value="AMARILLO">Stock bajo</option>
-              <option value="ROJO">Crítico</option>
-            </select>
-          </div>
+    <section className="inv-stock" aria-label={`Existencias en ${warehouseName ?? 'el almacén'}`}>
+      <div className="mp-toolbar">
+        <input
+          type="search"
+          className="mp-search"
+          placeholder="Buscar por SKU o nombre"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          aria-label="Buscar producto"
+        />
+        <select
+          className="mp-select"
+          value={modoFilter}
+          onChange={(e) => setModoFilter(e.target.value as typeof modoFilter)}
+          aria-label="Modo de manejo"
+        >
+          <option value="ALL">Todos los modos</option>
+          <option value="PALETIZADO">{MODO_INFO.PALETIZADO.label}</option>
+          <option value="PICKING_CAJA">{MODO_INFO.PICKING_CAJA.label}</option>
+          <option value="SERIALIZADO">{MODO_INFO.SERIALIZADO.label}</option>
+        </select>
+        <div className="mp-segmented" role="group" aria-label="Nivel de stock">
+          {(['ALL', 'ROJO', 'AMARILLO', 'VERDE'] as const).map((n) => (
+            <button key={n} type="button" aria-pressed={nivelFilter === n} onClick={() => setNivelFilter(n)}>
+              {n === 'ALL' ? 'Todos' : NIVEL[n].label} <span>{nivelCounts[n]}</span>
+            </button>
+          ))}
         </div>
+        {hayFiltros && (
+          <button
+            type="button"
+            className="link-button"
+            onClick={() => {
+              setSearch('')
+              setModoFilter('ALL')
+              setNivelFilter('ALL')
+            }}
+          >
+            Quitar filtros
+          </button>
+        )}
         {sinStock > 0 && (
-          <label className="check" style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>
+          <label className="mp-check inv-zero">
             <input type="checkbox" checked={showZeroStock} onChange={(e) => onToggleShowZeroStock(e.target.checked)} />
-            Mostrar productos sin existencias ({sinStock})
+            <span>Incluir productos sin existencias ({sinStock})</span>
           </label>
         )}
       </div>
 
-      <p className="muted" style={{ margin: '0 0 10px', fontSize: '13px' }}>
-        Mostrando <strong>{filtradas.length}</strong> de {visibles.length} productos en {warehouseName || 'la sede'}.
-      </p>
-
       {loadingStock ? (
-        <p className="muted" style={{ padding: '24px 0', textAlign: 'center' }}>Cargando existencias…</p>
+        <p className="mp-state">Cargando existencias…</p>
       ) : filtradas.length === 0 ? (
-        <p className="empty-state">
-          {visibles.length === 0
-            ? `${warehouseName || 'Esta sede'} aún no tiene existencias. Usa “Ingresar stock” para registrar la primera.`
-            : 'Ningún producto coincide con los filtros.'}
-        </p>
+        <div className="mp-state mp-state-empty">
+          <p>
+            {visibles.length === 0
+              ? `${warehouseName ?? 'Este almacén'} aún no tiene existencias. Registra la primera con Ingresar stock.`
+              : 'Ningún producto coincide con los filtros.'}
+          </p>
+        </div>
       ) : (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Producto</th>
-                <th>Categoría y modo</th>
-                <th>Presentación</th>
-                <th className="num-col">Stock total</th>
-                <th>Estado</th>
-                <th>Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtradas.map(({ item, producto, pres, stock, equipos }) => {
-                const sem = SEMAFORO[item.estado_semaforo] ?? SEMAFORO.ROJO
-                const descuadre = pres.modo === 'PALETIZADO' && pres.pallets.length > 0 && Math.abs(pres.unidadesEnPaletas - stock) > 0.001
-                const abierto = expanded === item.id_producto
-                return (
-                  <Fragment key={item.id_producto}>
-                    <tr>
-                      <td>
-                        <span className="sku-badge">{item.producto?.sku}</span>
-                        <div style={{ fontWeight: 600, marginTop: '4px' }}>{item.producto?.nombre}</div>
-                      </td>
-                      <td>
-                        <div><span className="category-pill">{producto?.categoria_nombre ?? item.producto?.categoria?.nombre ?? 'Sin categoría'}</span></div>
-                        <span className="modo-pill" style={{ marginTop: '4px' }}>{MODO_INFO[pres.modo].label}</span>
-                      </td>
-                      <td>
-                        <strong>{pres.principal}</strong>
-                        {pres.detalle && <div className="muted" style={{ fontSize: '13px' }}>{pres.detalle}</div>}
-                        {producto && !producto.tiene_regla && pres.modo !== 'SERIALIZADO' && (
-                          <div style={{ fontSize: '13px', color: 'var(--color-warning)' }}>Falta regla de empaque</div>
-                        )}
-                      </td>
-                      <td className="num-col">
-                        <strong>{formatoNumero(stock)}</strong> <span className="muted" style={{ fontSize: '13px' }}>u</span>
-                        {item.sin_registro && (
-                          <div style={{ fontSize: '12px', color: 'var(--color-warning)' }}>Sin registro de inventario</div>
-                        )}
-                        {descuadre && !item.sin_registro && (
-                          <div style={{ fontSize: '12px', color: 'var(--color-warning)' }} title="El stock registrado no coincide con la suma de las paletas activas">
-                            Paletas suman {formatoNumero(pres.unidadesEnPaletas)} u
-                          </div>
-                        )}
-                      </td>
-                      <td>
-                        <span className="category-pill" style={{ background: sem.bg, color: sem.color, borderColor: sem.border }}>
-                          {sem.label}
-                        </span>
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                          <button className="btn-detail" type="button" onClick={() => onIngresar(item.id_producto)}>
-                            Ingresar
-                          </button>
-                          {pres.modo === 'PALETIZADO' && (
+        <>
+          <p className="mp-count">
+            {filtradas.length === visibles.length
+              ? `${filtradas.length} ${filtradas.length === 1 ? 'producto' : 'productos'}, los críticos primero`
+              : `${filtradas.length} de ${visibles.length} productos`}
+          </p>
+          <div className="table-wrap">
+            <table className="mp-table inv-table">
+              <thead>
+                <tr>
+                  <th scope="col">Producto</th>
+                  <th scope="col">Cómo está guardado</th>
+                  <th scope="col" className="num-col">
+                    Stock
+                  </th>
+                  <th scope="col">Nivel</th>
+                  <th scope="col">
+                    <span className="visually-hidden">Acciones</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtradas.map(({ item, producto, pres, stock, minimo, equipos, nivel }) => {
+                  const descuadre =
+                    pres.modo === 'PALETIZADO' &&
+                    pres.pallets.length > 0 &&
+                    Math.abs(pres.unidadesEnPaletas - stock) > 0.001
+                  const abierto = expanded === item.id_producto
+                  const ratio = minimo > 0 ? Math.min(1, stock / (minimo * 2)) : null
+                  const categoria = producto?.categoria_nombre ?? item.producto?.categoria?.nombre ?? 'Sin categoría'
+                  return (
+                    <Fragment key={item.id_producto}>
+                      <tr className={abierto ? 'is-expanded' : undefined}>
+                        <td>
+                          <span className="mp-main inv-name">{item.producto?.nombre}</span>
+                          <span className="mp-sub">
+                            <span className="sku-badge">{item.producto?.sku}</span>
+                            {categoria}, {MODO_INFO[pres.modo].label.toLowerCase()}
+                          </span>
+                        </td>
+                        <td>
+                          <span className="mp-main">{pres.principal}</span>
+                          {pres.detalle && <span className="mp-sub">{pres.detalle}</span>}
+                          {producto && !producto.tiene_regla && pres.modo !== 'SERIALIZADO' && (
+                            <span className="mp-missing">Falta la regla de empaque</span>
+                          )}
+                        </td>
+                        <td className="num-col">
+                          <span className="inv-stock-value">{formatoNumero(stock)}</span>
+                          <span className="mp-sub">
+                            {minimo > 0 ? `mínimo ${formatoNumero(minimo)}` : 'sin mínimo'}
+                          </span>
+                          {ratio !== null && (
+                            <span className="inv-meter" aria-hidden="true">
+                              <span
+                                className={`inv-meter-fill ${NIVEL[nivel].tone}`}
+                                style={{ width: `${ratio * 100}%` }}
+                              />
+                              <span className="inv-meter-min" />
+                            </span>
+                          )}
+                          {item.sin_registro && <span className="mp-missing">Sin registro de inventario</span>}
+                          {descuadre && !item.sin_registro && (
+                            <span
+                              className="mp-missing"
+                              title="El stock registrado no coincide con la suma de las paletas activas"
+                            >
+                              Las paletas suman {formatoNumero(pres.unidadesEnPaletas)}
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          <span className={`pf-level ${NIVEL[nivel].tone}`}>{NIVEL[nivel].label}</span>
+                        </td>
+                        <td className="inv-actions">
+                          {pres.modo === 'PALETIZADO' && pres.pallets.length > 0 && (
                             <button
                               className="btn-detail"
                               type="button"
                               aria-expanded={abierto}
+                              aria-controls={`inv-pal-${item.id_producto}`}
                               onClick={() => setExpanded(abierto ? null : item.id_producto)}
-                              disabled={pres.pallets.length === 0}
                             >
-                              {abierto ? 'Ocultar paletas' : `Paletas (${pres.pallets.length})`}
-                            </button>
-                          )}
-                          {pres.modo === 'PICKING_CAJA' && (
-                            <button className="btn-detail" type="button" onClick={() => onAjustarConteo(item.id_producto)}>
-                              Ajustar conteo
+                              {abierto ? 'Ocultar paletas' : `Ver ${pres.pallets.length} ${pres.pallets.length === 1 ? 'paleta' : 'paletas'}`}
                             </button>
                           )}
                           {pres.modo === 'SERIALIZADO' && producto && (
                             <button className="btn-detail" type="button" onClick={() => onInspectSerial(producto, equipos)}>
-                              Equipos ({equipos.length})
+                              Ver equipos
                             </button>
                           )}
-                        </div>
-                      </td>
-                    </tr>
-                    {abierto && (
-                      <tr>
-                        <td colSpan={6} style={{ background: 'var(--color-canvas)' }}>
-                          <table style={{ margin: 0 }}>
-                            <thead>
-                              <tr>
-                                <th>Tag RFID</th>
-                                <th>Tipo</th>
-                                <th>Contenido</th>
-                                <th className="num-col">Unidades</th>
-                                <th>Ubicación</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {pres.pallets.map((p) => {
-                                const sueltas = Number(p.unidades_sueltas) || 0
-                                return (
-                                  <tr key={p.id_etiqueta}>
-                                    <td><span className="sku-badge">{p.uid_tag}</span></td>
-                                    <td>{p.tipo_paleta === 'COMPLETO' ? 'Paleta completa' : 'Pucho'}</td>
-                                    <td>
-                                      {formatoNumero(Number(p.cantidad_paquetes) || 0)} {nombreEmpaque(producto?.tipo_empaque, Number(p.cantidad_paquetes))}
-                                      {sueltas > 0 && ` + ${formatoNumero(sueltas)} u sueltas`}
-                                    </td>
-                                    <td className="num-col">{formatoNumero(Number(p.cantidad_actual) || 0)}</td>
-                                    <td>{p.codigo_ubicacion ?? 'Sin ubicación'}</td>
-                                  </tr>
-                                )
-                              })}
-                            </tbody>
-                          </table>
+                          {canOperate && pres.modo === 'PICKING_CAJA' && (
+                            <button className="btn-detail" type="button" onClick={() => onAjustarConteo(item.id_producto)}>
+                              Ajustar conteo
+                            </button>
+                          )}
+                          {canOperate && (
+                            <button className="btn-detail" type="button" onClick={() => onIngresar(item.id_producto)}>
+                              Ingresar
+                            </button>
+                          )}
                         </td>
                       </tr>
-                    )}
-                  </Fragment>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+                      {abierto && (
+                        <tr className="inv-pallets-row">
+                          <td colSpan={5} id={`inv-pal-${item.id_producto}`}>
+                            <table className="inv-pallets">
+                              <thead>
+                                <tr>
+                                  <th scope="col">Tag</th>
+                                  <th scope="col">Tipo</th>
+                                  <th scope="col">Contenido</th>
+                                  <th scope="col" className="num-col">
+                                    Unidades
+                                  </th>
+                                  <th scope="col">Ubicación</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {[...pres.pallets]
+                                  .sort((a, b) => lugarOrden(a) - lugarOrden(b) || (a.codigo_ubicacion ?? '').localeCompare(b.codigo_ubicacion ?? ''))
+                                  .map((p) => {
+                                    const sueltas = Number(p.unidades_sueltas) || 0
+                                    const paquetes = Number(p.cantidad_paquetes) || 0
+                                    return (
+                                      <tr key={p.id_etiqueta}>
+                                        <td>
+                                          <span className="sku-badge">{p.uid_tag}</span>
+                                        </td>
+                                        <td>{p.tipo_paleta === 'COMPLETO' ? 'Completa' : 'Pucho'}</td>
+                                        <td>
+                                          {formatoNumero(paquetes)} {nombreEmpaque(producto?.tipo_empaque, paquetes)}
+                                          {sueltas > 0 && ` y ${formatoNumero(sueltas)} sueltas`}
+                                        </td>
+                                        <td className="num-col">{formatoNumero(Number(p.cantidad_actual) || 0)}</td>
+                                        <td>
+                                          {p.tipo_ubicacion === 'CAMPO' ? (
+                                            <span className="inv-campo">Zona de campo</span>
+                                          ) : (
+                                            p.codigo_ubicacion ?? <span className="inv-campo">Sin ubicación</span>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    )
+                                  })}
+                              </tbody>
+                            </table>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
-    </div>
+    </section>
   )
 }

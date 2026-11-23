@@ -16,7 +16,7 @@ interface Props {
     cajas: number
     unidades: number
     codigo_barras?: string
-  }) => Promise<void>
+  }) => Promise<{ uid_tag: string; cajas: number; unidades: number }>
   onBack: () => void
 }
 
@@ -207,7 +207,7 @@ export function ProductReceptionView({
     setFormSuccess(null)
 
     if (!activeCodeToValidate) {
-      setFormError('Por favor selecciona o escanea un código de paleta.')
+      setFormError('Escanea o elige el tag de la paleta.')
       return
     }
 
@@ -226,7 +226,7 @@ export function ProductReceptionView({
 
     setIsSubmitting(true)
     try {
-      await onConfirmPallet({
+      const registrada = await onConfirmPallet({
         uid_tag: activeCodeToValidate,
         tipo: loadType,
         cajas: calculatedBoxes,
@@ -234,7 +234,7 @@ export function ProductReceptionView({
       })
 
       setFormSuccess(
-        `Paleta [${activeCodeToValidate}] recepcionada con éxito (${calculatedBoxes} cajas / ${calculatedUnits.toLocaleString('es-PE')} unid) e ingresada al almacén.`
+        `Paleta ${registrada.uid_tag} registrada en la orden ${order.numero_orden}: ${registrada.cajas} cajas, ${registrada.unidades.toLocaleString('es-PE')} unidades.`
       )
       // Limpiar selección para la siguiente paleta
       setSelectedTagValue('')
@@ -255,731 +255,298 @@ export function ProductReceptionView({
   const diferenciaUnits = receivedUnits - projectedUnits
   const pct = projectedUnits > 0 ? Math.min(100, Math.round((receivedUnits / projectedUnits) * 100)) : 0
   const liberatedTagsForProduct = productSeparatedTags.filter((t) => !usedTagsSet.has(t.uid_tag.trim().toUpperCase()))
-  const firstPalletDate = receivedForThisProduct[0]?.fecha_hora || receptionState.fecha_liquidacion || 'Fecha registrada en Operaciones'
+  const num = (n: number) => n.toLocaleString('es-PE')
+  const cajasForm = loadType === 'COMPLETO' ? cajasPorPaleta : puchoBoxes
+  const unidadesForm = cajasForm * unidadesPorCaja
+  const siguienteTag = availableProductTags[0]?.uid_tag ?? null
+  const paletasPrevistas = productSeparatedTags.length
+  const balance =
+    diferenciaUnits === 0
+      ? { label: 'Completo', tone: 'is-success' }
+      : diferenciaUnits < 0
+        ? { label: `Faltan ${num(Math.abs(diferenciaUnits))} unidades`, tone: 'is-warning' }
+        : { label: `Sobran ${num(diferenciaUnits)} unidades`, tone: 'is-brand' }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      {/* 1. Barra de Navegación y Título */}
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '12px',
-          paddingBottom: '16px',
-          borderBottom: '1px solid var(--color-border)'
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <button
-            type="button"
-            className="button secondary"
-            onClick={onBack}
-            style={{ fontSize: '13px', padding: '6px 12px' }}
-          >
-            ← Volver a la orden {order.numero_orden}
-          </button>
-          <div>
-            <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-brand)' }}>
-              {isOrderLiquidated ? 'Ficha de auditoría por SKU' : 'Recepción individual por SKU'} · Orden {order.numero_orden}
-            </span>
-            <h1 className="page-title" style={{ margin: '2px 0 0 0', fontSize: '20px', color: 'var(--color-brand-deep-text)' }}>
-              [{product?.sku}] {product?.nombre}
-            </h1>
-          </div>
-        </div>
+    <section className="rc-order rc-product" aria-labelledby="rc-product-title">
+      <button type="button" className="link-back" onClick={onBack}>
+        Volver a la orden {order.numero_orden}
+      </button>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+      <header className="page-head">
+        <div>
+          <h1 id="rc-product-title" className="page-title">
+            {product?.nombre ?? 'Producto'}
+          </h1>
+          <ul className="pf-meta">
+            <li>
+              <span className="sku-badge">{product?.sku}</span>
+            </li>
+            <li>Orden {order.numero_orden}</li>
+            <li>
+              Contenedor{' '}
+              {receptionState.numero_contenedor_seleccionado ? (
+                receptionState.numero_contenedor_seleccionado
+              ) : (
+                <span className="loc-warn">sin vincular</span>
+              )}
+            </li>
+            <li>
+              {unidadesPorCaja} u por caja, {cajasPorPaleta} cajas por paleta
+            </li>
+          </ul>
+        </div>
+      </header>
+
+      {isOrderLiquidated && (
+        <div className="notice-bar is-success" role="status">
+          <span>La orden ya está liquidada. Esta ficha es solo de consulta.</span>
+        </div>
+      )}
+
+      {/* Avance del producto */}
+      <dl className="kpi-strip" aria-label="Avance del producto">
+        <div className="kpi">
+          <dt className="kpi-label">Unidades recibidas</dt>
+          <dd className="kpi-value">{pct} %</dd>
+          <dd className="kpi-meter" aria-hidden="true">
+            <span className={`kpi-meter-fill${pct === 100 ? ' is-success' : ''}`} style={{ width: `${pct}%` }} />
+          </dd>
+          <dd className="kpi-context">
+            {num(receivedUnits)} de {num(projectedUnits)}
+          </dd>
+        </div>
+        <div className="kpi">
+          <dt className="kpi-label">Paletas registradas</dt>
+          <dd className="kpi-value">{num(receivedForThisProduct.length)}</dd>
+          <dd className="kpi-context">{paletasPrevistas > 0 ? `De ${num(paletasPrevistas)} previstas` : 'Sin plan de paletizado'}</dd>
+        </div>
+        <div className="kpi">
+          <dt className="kpi-label">Cajas</dt>
+          <dd className="kpi-value">{num(receivedBoxes)}</dd>
+          <dd className="kpi-context">{productPlan ? `De ${num(productPlan.cajas_totales)} previstas` : 'Recibidas'}</dd>
+        </div>
+        <div className="kpi">
+          <dt className="kpi-label">{isOrderLiquidated ? 'Balance' : 'Tags pendientes'}</dt>
           {isOrderLiquidated ? (
-            <span
-              style={{
-                background: '#EAF5ED',
-                color: 'var(--color-success)',
-                border: '1px solid var(--color-border)',
-                padding: '4px 10px',
-                borderRadius: '6px',
-                fontSize: '12px',
-                fontWeight: 600
-              }}
-            >
-              Recepción liquidada · Solo lectura
-            </span>
+            <dd className="kpi-value rc-kpi-text">
+              <span className={`pf-level ${balance.tone}`}>{balance.label}</span>
+            </dd>
           ) : (
-            <span
-              style={{
-                background: 'var(--color-canvas)',
-                border: '1px solid var(--color-border)',
-                padding: '4px 10px',
-                borderRadius: '6px',
-                fontSize: '12px',
-                fontWeight: 600
-              }}
-            >
-              Contenedor activo: <strong style={{ color: 'var(--color-brand-deep-text)' }}>{receptionState.numero_contenedor_seleccionado || 'No asignado'}</strong>
-            </span>
+            <dd className="kpi-value">{num(availableProductTags.length)}</dd>
           )}
+          <dd className="kpi-context">
+            {isOrderLiquidated
+              ? `${num(liberatedTagsForProduct.length)} ${liberatedTagsForProduct.length === 1 ? 'tag liberado' : 'tags liberados'}`
+              : siguienteTag
+                ? `Siguiente: ${siguienteTag}`
+                : 'Lote separado completo'}
+          </dd>
         </div>
-      </div>
+      </dl>
 
-      {/* MODO A: ORDEN LIQUIDADA (Vistas de Resumen y Auditoría Inmutable) */}
-      {isOrderLiquidated ? (
-        <>
-          {/* Panel 1: Balance Final de Liquidación del Producto */}
-          <div
-            className="panel"
-            style={{
-              padding: '20px',
-              background: 'var(--color-surface)',
-              border: '1px solid var(--color-border)',
-              borderRadius: '8px'
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '16px' }}>
-              <div>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 700 }}>
-                  Resumen de recepción del SKU
-                </span>
-                <h2 className="section-title" style={{ margin: '2px 0 0 0', fontSize: '16px', color: 'var(--color-brand-deep-text)' }}>
-                  1. Balance final de liquidación del producto
-                </h2>
-              </div>
-              <span
-                style={{
-                  background: diferenciaUnits === 0 ? '#EAF5ED' : diferenciaUnits < 0 ? '#FFF8E6' : '#E4F1F3',
-                  color: diferenciaUnits === 0 ? 'var(--color-success)' : diferenciaUnits < 0 ? 'var(--color-warning)' : 'var(--color-brand)',
-                  fontWeight: 700,
-                  fontSize: '12px',
-                  padding: '4px 12px',
-                  borderRadius: '4px',
-                  border: '1px solid var(--color-border)'
-                }}
-              >
-                {diferenciaUnits === 0
-                  ? '✓ Ingreso completo y conforme (100%)'
-                  : diferenciaUnits < 0
-                  ? `⚠ Faltante de ${Math.abs(diferenciaUnits).toLocaleString('es-PE')} unid`
-                  : `+ Excedente de +${diferenciaUnits.toLocaleString('es-PE')} unid`}
-              </span>
-            </div>
+      {/* Registro de paleta */}
+      {!isOrderLiquidated && (
+        <section className="mi-step rc-register" aria-labelledby="rc-register-title">
+          <h2 id="rc-register-title" className="mi-step-title">
+            Registrar una paleta
+          </h2>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
-              <div style={{ background: 'var(--color-canvas)', padding: '12px 14px', borderRadius: '6px', border: '1px solid var(--color-border)' }}>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Cantidad proyectada
-                </span>
-                <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--color-text-primary)', marginTop: '2px' }}>
-                  {projectedUnits.toLocaleString('es-PE')} unid
-                </div>
-                <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                  {Math.ceil(projectedUnits / unidadesPorCaja)} cajas teóricas
-                </span>
-              </div>
+          {formError && (
+            <p className="mi-alert is-danger" role="alert">
+              {formError}
+            </p>
+          )}
+          {formSuccess && (
+            <p className="mi-alert is-success" role="status">
+              {formSuccess}
+            </p>
+          )}
 
-              <div style={{ background: 'var(--color-canvas)', padding: '12px 14px', borderRadius: '6px', border: '1px solid var(--color-border)' }}>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Cantidad recepcionada
-                </span>
-                <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--color-brand-deep-text)', marginTop: '2px' }}>
-                  {receivedUnits.toLocaleString('es-PE')} unid
-                </div>
-                <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                  {receivedBoxes} cajas ({receivedForThisProduct.length} paletas físicas)
-                </span>
-              </div>
-
-              <div style={{ background: 'var(--color-canvas)', padding: '12px 14px', borderRadius: '6px', border: '1px solid var(--color-border)' }}>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Diferencia física
-                </span>
-                <div style={{ fontSize: '16px', fontWeight: 700, color: diferenciaUnits === 0 ? 'var(--color-success)' : 'var(--color-danger)', marginTop: '2px' }}>
-                  {diferenciaUnits === 0 ? '0 unidades' : diferenciaUnits > 0 ? `+${diferenciaUnits.toLocaleString('es-PE')} unid` : `${diferenciaUnits.toLocaleString('es-PE')} unid`}
-                </div>
-                <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                  {diferenciaUnits === 0 ? 'Sin discrepancias' : diferenciaUnits < 0 ? 'Mercadería no embarcada por proveedor' : 'Carga adicional recibida'}
-                </span>
-              </div>
-
-              <div style={{ background: 'var(--color-canvas)', padding: '12px 14px', borderRadius: '6px', border: '1px solid var(--color-border)' }}>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Cumplimiento
-                </span>
-                <div style={{ fontSize: '16px', fontWeight: 700, color: pct === 100 ? 'var(--color-success)' : 'var(--color-warning)', marginTop: '2px' }}>
-                  {pct}%
-                </div>
-                <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}>
-                  {pct >= 100 ? 'Meta cumplida' : 'Entrega parcial'}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Panel 2: Trazabilidad de Descarga y Logística */}
-          <div
-            className="panel"
-            style={{
-              padding: '20px',
-              background: 'var(--color-surface)',
-              border: '1px solid var(--color-border)',
-              borderRadius: '8px'
-            }}
-          >
-            <h2 className="section-title" style={{ margin: '0 0 14px 0', fontSize: '16px', color: 'var(--color-brand-deep-text)' }}>
-              2. Trazabilidad de descarga y logística
-            </h2>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
-              <div>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Contenedor de arribo
-                </span>
-                <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--color-text-primary)', marginTop: '2px' }}>
-                  {receptionState.numero_contenedor_seleccionado || 'General'}
-                </div>
-                {receptionState.placa_camion_seleccionado && (
-                  <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                    Placa camión: {receptionState.placa_camion_seleccionado}
-                  </span>
-                )}
-              </div>
-
-              <div>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Ubicación física actual
-                </span>
-                <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-brand)', marginTop: '2px' }}>
-                  [{warehouse?.prefijo_rfid || 'IMP'}] {warehouse?.nombre || 'Almacén Principal'}
-                </div>
-                <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                  Celda: ALM-CAMPO (Zona Campo)
-                </span>
-              </div>
-
-              <div>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Fecha y hora de descarga
-                </span>
-                <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-text-primary)', marginTop: '2px' }}>
-                  {firstPalletDate}
-                </div>
-                <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                  Verificado en garita y Operaciones
-                </span>
-              </div>
-
-              <div>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Regla de empaque
-                </span>
-                <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-text-primary)', marginTop: '2px' }}>
-                  {unidadesPorCaja} unid/caja · {cajasPorPaleta} cajas/pal
-                </div>
-                <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                  {(unidadesPorCaja * cajasPorPaleta).toLocaleString('es-PE')} unid/paleta estándar
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Panel 3: Estado de Códigos Correlativos del Producto */}
-          <div
-            className="panel"
-            style={{
-              padding: '20px',
-              background: 'var(--color-surface)',
-              border: '1px solid var(--color-border)',
-              borderRadius: '8px'
-            }}
-          >
-            <h2 className="section-title" style={{ margin: '0 0 14px 0', fontSize: '16px', color: 'var(--color-brand-deep-text)' }}>
-              3. Estado de los códigos correlativos de este producto
-            </h2>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div>
-                <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-text-secondary)', display: 'block', marginBottom: '6px' }}>
-                  Códigos activos en almacén ({receivedForThisProduct.length}):
-                </span>
-                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                  {receivedForThisProduct.length === 0 ? (
-                    <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>Ninguno</span>
-                  ) : (
-                    receivedForThisProduct.map((p) => (
-                      <span
-                        key={p.uid_tag}
-                        style={{
-                          background: 'var(--color-brand-soft)',
-                          color: 'var(--color-brand)',
-                          fontFamily: 'monospace',
-                          fontWeight: 700,
-                          padding: '4px 10px',
-                          borderRadius: '4px',
-                          border: '1px solid var(--color-border)',
-                          fontSize: '12px'
-                        }}
-                      >
-                        {p.uid_tag} · {p.tipo === 'PUCHO' ? `Pucho (${p.cajas} cajas)` : `Paleta completa (${p.cajas} cajas)`}
-                      </span>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-text-secondary)', display: 'block', marginBottom: '6px' }}>
-                  Códigos no utilizados / liberados:
-                </span>
-                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                  {liberatedTagsForProduct.length === 0 ? (
-                    <span style={{ fontSize: '12px', color: 'var(--color-success)', fontWeight: 500 }}>
-                      ✓ Ninguno (se utilizaron todos los códigos previstos para este SKU).
-                    </span>
-                  ) : (
-                    liberatedTagsForProduct.map((t) => (
-                      <span
-                        key={t.uid_tag}
-                        style={{
-                          background: 'rgba(188, 121, 31, 0.1)',
-                          color: 'var(--color-warning)',
-                          fontFamily: 'monospace',
-                          fontWeight: 600,
-                          padding: '4px 10px',
-                          borderRadius: '4px',
-                          border: '1px solid rgba(188, 121, 31, 0.3)',
-                          fontSize: '12px'
-                        }}
-                      >
-                        ⛔ {t.uid_tag} (Liberado por faltante de proveedor)
-                      </span>
-                    ))
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        </>
-      ) : (
-        /* MODO B: DESCARGA ACTIVA (Formulario de Ingreso y Registro de Paleta) */
-        <>
-          {/* 2. Tarjeta de Datos Generales y Resumen de Avance */}
-          <div
-            className="panel"
-            style={{
-              padding: '16px 20px',
-              background: 'var(--color-surface)',
-              border: '1px solid var(--color-border)',
-              borderRadius: '8px'
-            }}
-          >
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '16px', marginBottom: '14px' }}>
-              <div>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Factor de empaque
-                </span>
-                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-text-primary)', marginTop: '2px' }}>
-                  {unidadesPorCaja} unid/caja · {cajasPorPaleta} cajas/pal
-                </div>
-              </div>
-              <div>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Cantidad proyectada
-                </span>
-                <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--color-text-primary)', marginTop: '2px' }}>
-                  {projectedUnits.toLocaleString('es-PE')} unid
-                  <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: 400 }}>
-                    {' '}({Math.ceil(projectedUnits / unidadesPorCaja)} cajas)
-                  </span>
-                </div>
-              </div>
-              <div>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Recepcionado físicamente
-                </span>
-                <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--color-brand-deep-text)', marginTop: '2px' }}>
-                  {receivedUnits.toLocaleString('es-PE')} unid
-                  <span style={{ fontSize: '11px', color: 'var(--color-text-secondary)', fontWeight: 400 }}>
-                    {' '}({receivedBoxes} cajas, {receivedForThisProduct.length} paletas)
-                  </span>
-                </div>
-              </div>
-              <div>
-                <span style={{ fontSize: '11px', textTransform: 'uppercase', color: 'var(--color-text-secondary)', fontWeight: 600 }}>
-                  Códigos reservados disponibles
-                </span>
-                <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-brand)', marginTop: '2px' }}>
-                  {availableProductTags.length} de {productSeparatedTags.length} pendientes
-                </div>
-              </div>
-            </div>
-
-            {/* Barra de Progreso */}
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '4px', fontWeight: 600 }}>
-                <span style={{ color: 'var(--color-text-secondary)' }}>Avance físico de recepción</span>
-                <span style={{ color: pct === 100 ? 'var(--color-success)' : 'var(--color-brand)' }}>{pct}%</span>
-              </div>
-              <div style={{ height: '8px', background: 'var(--color-border)', borderRadius: '4px', overflow: 'hidden' }}>
-                <div
-                  style={{
-                    width: `${pct}%`,
-                    height: '100%',
-                    background: pct === 100 ? 'var(--color-success)' : 'var(--color-brand)',
-                    transition: 'width 0.3s ease'
-                  }}
+          <div className="rc-register-grid">
+            <div className="mc-form rc-register-fields">
+              <label>
+                Tag de la paleta
+                <input
+                  type="text"
+                  value={manualScanInput}
+                  onChange={(e) => handleManualInputChange(e.target.value)}
+                  placeholder={siguienteTag ? `Escanea o escribe, por ejemplo ${siguienteTag}` : 'Escanea o escribe el tag'}
+                  autoFocus
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={Boolean(codeValidation && !codeValidation.valid)}
+                  aria-describedby="rc-tag-help"
                 />
-              </div>
-            </div>
-          </div>
-
-          {/* 3. Formulario de Asignación de Códigos de Paleta */}
-          <div
-            className="panel"
-            style={{
-              padding: '20px',
-              background: 'var(--color-surface)',
-              border: '1px solid var(--color-border)',
-              borderRadius: '8px'
-            }}
-          >
-            <div>
-              <h2 className="section-title" style={{ margin: 0, fontSize: '16px', color: 'var(--color-brand-deep-text)' }}>
-                Asignar código de paleta (Solo códigos previamente separados)
-              </h2>
-              <p className="muted" style={{ margin: '4px 0 0 0', fontSize: '13px' }}>
-                Selecciona un código reservado del desplegable o dispara la pistola RFID. Una vez asignado el código a la paleta física, se dará de alta en el inventario y se retirará de las opciones disponibles.
-              </p>
-            </div>
-
-            {/* Mensajes de Alerta */}
-            {formError && (
-              <div
-                style={{
-                  marginTop: '14px',
-                  padding: '10px 14px',
-                  borderRadius: '6px',
-                  background: '#FDF2F0',
-                  border: '1px solid var(--color-danger)',
-                  color: 'var(--color-danger)',
-                  fontSize: '13px'
-                }}
-              >
-                ⛔ {formError}
-              </div>
-            )}
-
-            {formSuccess && (
-              <div
-                style={{
-                  marginTop: '14px',
-                  padding: '10px 14px',
-                  borderRadius: '6px',
-                  background: '#EAF5ED',
-                  border: '1px solid var(--color-success)',
-                  color: 'var(--color-success)',
-                  fontSize: '13px'
-                }}
-              >
-                ✓ {formSuccess}
-              </div>
-            )}
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px', marginTop: '16px' }}>
-              {/* Opción A: Desplegable de códigos pendientes */}
-              <div>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--color-text-secondary)', marginBottom: '4px' }}>
-                  1. Seleccionar código reservado pendiente:
-                </label>
+              </label>
+              <label>
+                O elige uno reservado
                 <select
+                  className="mp-select"
                   value={selectedTagValue}
                   onChange={(e) => handleSelectDropdownCode(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '9px 12px',
-                    fontSize: '13px',
-                    borderRadius: '6px',
-                    border: '1px solid var(--color-border)',
-                    background: 'var(--color-surface)',
-                    boxSizing: 'border-box'
-                  }}
                 >
-                  <option value="">-- Elige un código reservado --</option>
+                  <option value="">Elige un tag</option>
                   {availableProductTags.length > 0 && (
-                    <optgroup label={`Códigos reservados para este producto (${availableProductTags.length} pendientes)`}>
+                    <optgroup label={`Reservados para este producto (${availableProductTags.length})`}>
                       {availableProductTags.map((t) => (
                         <option key={t.uid_tag} value={t.uid_tag}>
-                          {t.uid_tag} · {t.tipo === 'PUCHO' ? `Pucho (${t.cajas} cajas)` : `Paleta completa (${t.cajas} cajas)`}
+                          {t.uid_tag}, {t.tipo === 'PUCHO' ? `pucho de ${t.cajas} cajas` : `completa de ${t.cajas} cajas`}
                         </option>
                       ))}
                     </optgroup>
                   )}
                   {contingenciaHabilitada && availableContingencyTags.length > 0 && (
-                    <optgroup label={`Contingencia (${availableContingencyTags.length} disponibles)`}>
+                    <optgroup label={`De reserva para excedentes (${availableContingencyTags.length})`}>
                       {availableContingencyTags.map((t) => (
                         <option key={t.uid_tag} value={t.uid_tag}>
-                          {t.uid_tag} · Reserva de Operaciones para excedente
+                          {t.uid_tag}
                         </option>
                       ))}
                     </optgroup>
                   )}
                 </select>
-                {contingenciaHabilitada ? (
-                  <span style={{ fontSize: '13px', color: 'var(--color-text-secondary)', marginTop: '4px', display: 'block' }}>
-                    El lote separado de este producto ya se usó completo.
-                    {availableContingencyTags.length > 0
-                      ? ' Si llegan más paletas, usa un código de contingencia.'
-                      : ' Ya no quedan códigos de contingencia en esta orden.'}
-                  </span>
-                ) : (
-                  <span style={{ fontSize: '13px', color: 'var(--color-text-secondary)', marginTop: '4px', display: 'block' }}>
-                    Contingencia bloqueada: se habilita cuando termines el lote separado ({availableProductTags.length}{' '}
-                    {availableProductTags.length === 1 ? 'código pendiente' : 'códigos pendientes'}).
-                  </span>
-                )}
-              </div>
+              </label>
 
-              {/* Opción B: Disparo por Pistola RFID / Código de Barras */}
-              <div>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--color-text-secondary)', marginBottom: '4px' }}>
-                  2. O disparar con pistola RFID / Lector de barras:
-                </label>
-                <input
-                  type="text"
-                  placeholder="Escanear o tipear tag (ej. IMP00001)..."
-                  value={manualScanInput}
-                  onChange={(e) => handleManualInputChange(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '9px 12px',
-                    fontSize: '13px',
-                    borderRadius: '6px',
-                    border: `1px solid ${
-                      codeValidation
-                        ? codeValidation.valid
-                          ? 'var(--color-success)'
-                          : 'var(--color-danger)'
-                        : 'var(--color-border)'
-                    }`,
-                    background: 'var(--color-surface)',
-                    boxSizing: 'border-box'
-                  }}
-                />
-                {codeValidation && (
-                  <div
-                    style={{
-                      fontSize: '11px',
-                      fontWeight: 600,
-                      marginTop: '4px',
-                      color: codeValidation.valid ? 'var(--color-success)' : 'var(--color-danger)'
-                    }}
-                  >
-                    {codeValidation.valid ? `✓ ${codeValidation.label}` : `⛔ ${codeValidation.reason}`}
-                  </div>
-                )}
-              </div>
-            </div>
+              <p id="rc-tag-help" className={`rc-tag-help${codeValidation ? (codeValidation.valid ? ' is-ok' : ' is-bad') : ''}`}>
+                {codeValidation
+                  ? codeValidation.valid
+                    ? codeValidation.type === 'CONTINGENCIA'
+                      ? 'Tag de reserva para excedentes: válido.'
+                      : 'Tag reservado para este producto: válido.'
+                    : codeValidation.reason
+                  : contingenciaHabilitada
+                    ? availableContingencyTags.length > 0
+                      ? 'Ya se usaron todos los tags de este producto. Si llegan más paletas, usa uno de reserva.'
+                      : 'Ya se usaron todos los tags de este producto y no quedan tags de reserva en la orden.'
+                    : 'Los tags de reserva se habilitan cuando se usen todos los de este producto.'}
+              </p>
 
-            {/* Carga: Completa vs Pucho */}
-            <div
-              style={{
-                marginTop: '16px',
-                padding: '14px',
-                background: 'var(--color-canvas)',
-                borderRadius: '6px',
-                border: '1px solid var(--color-border)'
-              }}
-            >
-              <div style={{ display: 'flex', gap: '20px', alignItems: 'center', flexWrap: 'wrap' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>
-                  <input
-                    type="radio"
-                    name="loadType"
-                    checked={loadType === 'COMPLETO'}
-                    onChange={() => setLoadType('COMPLETO')}
-                  />
-                  Paleta completa ({cajasPorPaleta} cajas / {(cajasPorPaleta * unidadesPorCaja).toLocaleString('es-PE')} unid)
-                </label>
-
-                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>
-                  <input
-                    type="radio"
-                    name="loadType"
-                    checked={loadType === 'PUCHO'}
-                    onChange={() => setLoadType('PUCHO')}
-                  />
-                  Pucho suelto
-                </label>
-
+              <fieldset className="rc-load">
+                <legend>Qué trae la paleta</legend>
+                <div className="mp-segmented" role="group" aria-label="Tipo de paleta">
+                  <button type="button" aria-pressed={loadType === 'COMPLETO'} onClick={() => setLoadType('COMPLETO')}>
+                    Completa <span>{cajasPorPaleta} cajas</span>
+                  </button>
+                  <button type="button" aria-pressed={loadType === 'PUCHO'} onClick={() => setLoadType('PUCHO')}>
+                    Pucho
+                  </button>
+                </div>
                 {loadType === 'PUCHO' && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ fontSize: '12px', color: 'var(--color-text-secondary)', fontWeight: 600 }}>Cajas físicas:</span>
+                  <label className="rc-boxes">
+                    Cajas en el pucho
                     <input
                       type="number"
                       min={1}
-                      max={cajasPorPaleta - 1}
+                      max={Math.max(1, cajasPorPaleta - 1)}
                       value={puchoBoxes}
-                      onChange={(e) => setPuchoBoxes(Math.max(1, parseInt(e.target.value, 10) || 1))}
-                      style={{
-                        width: '70px',
-                        padding: '5px 8px',
-                        fontSize: '13px',
-                        borderRadius: '4px',
-                        border: '1px solid var(--color-border)',
-                        textAlign: 'center'
-                      }}
+                      onChange={(e) => setPuchoBoxes(Math.max(0, parseInt(e.target.value) || 0))}
                     />
-                    <span style={{ fontSize: '12px', color: 'var(--color-brand)', fontWeight: 600 }}>
-                      = {(puchoBoxes * unidadesPorCaja).toLocaleString('es-PE')} unid
-                    </span>
-                  </div>
+                  </label>
                 )}
-              </div>
+              </fieldset>
             </div>
 
-            {/* Botón de Confirmación */}
-            <div style={{ marginTop: '16px', display: 'flex', justifyContent: 'flex-end' }}>
+            <aside className="mv-summary rc-confirm" aria-live="polite">
+              <p className="mp-preview-title">Se registrará</p>
+              <p className="rc-confirm-tag">
+                {activeCodeToValidate ? <span className="sku-badge">{activeCodeToValidate}</span> : <span className="pf-empty">Sin tag</span>}
+              </p>
+              <dl className="mp-preview-list">
+                <div>
+                  <dt>Tipo</dt>
+                  <dd>{loadType === 'COMPLETO' ? 'Paleta completa' : 'Pucho'}</dd>
+                </div>
+                <div>
+                  <dt>Cajas</dt>
+                  <dd>{num(cajasForm)}</dd>
+                </div>
+                <div>
+                  <dt>Unidades</dt>
+                  <dd>{num(unidadesForm)}</dd>
+                </div>
+                <div>
+                  <dt>Queda en</dt>
+                  <dd>{warehouse?.nombre ?? 'Almacén'}, zona de campo</dd>
+                </div>
+              </dl>
               <button
                 type="button"
-                className="button primary"
-                onClick={handleConfirmSubmit}
-                disabled={!codeValidation || !codeValidation.valid || isSubmitting}
-                style={{ padding: '9px 24px', fontSize: '13px', fontWeight: 600 }}
+                className="button mv-submit"
+                onClick={() => void handleConfirmSubmit()}
+                disabled={isSubmitting || !codeValidation?.valid || cajasForm <= 0}
               >
-                {isSubmitting ? 'Registrando paleta...' : 'Confirmar y recepcionar paleta'}
+                {isSubmitting ? 'Registrando…' : 'Registrar paleta'}
               </button>
-            </div>
+            </aside>
           </div>
-        </>
+        </section>
       )}
 
-      {/* 4. Tabla de Historial de Paletas Recepcionadas para este Producto */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-        <div>
-          <h2 className="section-title" style={{ margin: 0, fontSize: '16px', color: 'var(--color-brand-deep-text)' }}>
-            Historial de paletas recepcionadas para este producto ({receivedForThisProduct.length})
+      {/* Paletas registradas */}
+      <section className="loc-panel" aria-labelledby="rc-pallets-title">
+        <header className="loc-panel-head">
+          <h2 id="rc-pallets-title" className="loc-panel-title">
+            Paletas registradas
+            <span className="tab-count">{receivedForThisProduct.length}</span>
           </h2>
-          <p className="muted" style={{ margin: '2px 0 0 0', fontSize: '12px' }}>
-            Los códigos listados aquí ya fueron utilizados en Operaciones, quedaron registrados con el contenedor y se retiraron de la lista de pendientes.
-          </p>
-        </div>
+        </header>
 
-        <div className="table-wrap" style={{ margin: 0 }}>
-          <table>
-            <thead>
-              <tr>
-                <th style={{ width: '40px' }}>#</th>
-                <th>Código RFID / Tag</th>
-                <th>Tipo de paleta</th>
-                <th style={{ textAlign: 'right' }}>Cajas</th>
-                <th style={{ textAlign: 'right' }}>Unidades</th>
-                <th>Contenedor</th>
-                <th>Fecha y hora</th>
-                <th>Ubicación</th>
-                <th>Estado</th>
-                <th style={{ textAlign: 'center', width: '90px' }}>Sticker</th>
-              </tr>
-            </thead>
-            <tbody>
-              {receivedForThisProduct.length === 0 ? (
+        {receivedForThisProduct.length === 0 ? (
+          <p className="pf-empty">
+            {isOrderLiquidated ? 'Esta orden no tiene paletas ligadas a este producto.' : 'Aún no registras paletas de este producto.'}
+          </p>
+        ) : (
+          <div className="table-wrap">
+            <table className="mp-table">
+              <thead>
                 <tr>
-                  <td colSpan={10} style={{ textAlign: 'center', padding: '24px', color: 'var(--color-text-secondary)' }}>
-                    No hay paletas recepcionadas aún para este producto.
-                  </td>
+                  <th scope="col">Tag</th>
+                  <th scope="col">Tipo</th>
+                  <th scope="col" className="num-col">
+                    Cajas
+                  </th>
+                  <th scope="col" className="num-col">
+                    Unidades
+                  </th>
+                  <th scope="col">Contenedor</th>
+                  <th scope="col">Registrada</th>
+                  <th scope="col">
+                    <span className="visually-hidden">Acciones</span>
+                  </th>
                 </tr>
-              ) : (
-                receivedForThisProduct.map((p, idx) => (
+              </thead>
+              <tbody>
+                {receivedForThisProduct.map((p, idx) => (
                   <tr key={p.uid_tag + idx}>
-                    <td>{idx + 1}</td>
                     <td>
-                      <span
-                        style={{
-                          background: 'var(--color-brand-soft)',
-                          color: 'var(--color-brand)',
-                          fontWeight: 700,
-                          padding: '2px 6px',
-                          borderRadius: '4px',
-                          fontFamily: 'monospace'
-                        }}
-                      >
-                        {p.uid_tag}
-                      </span>
+                      <span className="sku-badge">{p.uid_tag}</span>
                     </td>
-                    <td>
-                      <span style={{ fontWeight: 600 }}>
-                        {p.tipo === 'PUCHO' ? 'Pucho suelto' : 'Paleta completa'}
-                      </span>
-                    </td>
-                    <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>
-                      {p.cajas} cajas
-                    </td>
-                    <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: 'var(--color-brand-deep-text)' }}>
-                      {p.unidades.toLocaleString('es-PE')} unid
-                    </td>
-                    <td>
-                      <span style={{ fontWeight: 600, color: 'var(--color-text-primary)' }}>
-                        {p.numero_contenedor || 'General'}
-                      </span>
-                    </td>
-                    <td style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                      {p.fecha_hora}
-                    </td>
-                    <td>
-                      <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-brand)' }}>
-                        ALM-CAMPO
-                      </span>
-                    </td>
-                    <td>
-                      <span
-                        style={{
-                          background: '#EAF5ED',
-                          color: 'var(--color-success)',
-                          padding: '2px 8px',
-                          borderRadius: '4px',
-                          fontSize: '11px',
-                          fontWeight: 600
-                        }}
-                      >
-                        En almacén
-                      </span>
-                    </td>
-                    <td style={{ textAlign: 'center' }}>
-                      <button
-                        type="button"
-                        className="button secondary button-sm"
-                        onClick={() => handleOpenSticker(p)}
-                        style={{ fontSize: '11px', padding: '3px 8px', fontWeight: 600 }}
-                        title="Ver e imprimir etiqueta térmica de esta paleta"
-                      >
-                        Imprimir
+                    <td>{p.tipo === 'PUCHO' ? <span className="loc-warn">Pucho</span> : 'Completa'}</td>
+                    <td className="num-col">{num(p.cajas)}</td>
+                    <td className="num-col">{num(p.unidades)}</td>
+                    <td>{p.numero_contenedor || 'Sin dato'}</td>
+                    <td className="mv-date">{p.fecha_hora}</td>
+                    <td className="inv-actions">
+                      <button type="button" className="btn-detail" onClick={() => handleOpenSticker(p)}>
+                        Imprimir etiqueta
                       </button>
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Botón inferior si la orden está liquidada */}
-        {isOrderLiquidated && (
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '14px' }}>
-            <button
-              type="button"
-              className="button secondary"
-              onClick={onBack}
-              style={{ fontWeight: 600, padding: '8px 18px' }}
-            >
-              ← Volver al resumen de la orden
-            </button>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
-      </div>
 
-      {/* Modal de Etiqueta Térmica de Paleta */}
-      <PalletStickerModal
-        isOpen={!!selectedSticker}
-        onClose={() => setSelectedSticker(null)}
-        data={selectedSticker}
-      />
-    </div>
+        {isOrderLiquidated && liberatedTagsForProduct.length > 0 && (
+          <p className="rc-step-text">
+            Tags liberados sin usar: {liberatedTagsForProduct.map((t) => t.uid_tag).join(', ')}.
+          </p>
+        )}
+      </section>
+
+      <PalletStickerModal isOpen={!!selectedSticker} onClose={() => setSelectedSticker(null)} data={selectedSticker} />
+    </section>
   )
 }

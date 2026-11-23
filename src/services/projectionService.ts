@@ -5,6 +5,7 @@ import type {
   CalculatedProjectionRow,
   CustomProjectionColumn,
   ExcelImportResult,
+  OcErpEvidencia,
   ProjectionItem,
   ProjectionOrder,
   ProjectionOrderStatus,
@@ -273,7 +274,37 @@ export const DEFAULT_CONST_ITEMS: ProjectionItem[] = [
   { id_item: 110, id_plantilla: 2, id_producto: null, nombre_producto: 'SIRENA ESTROBOSCOPICA HAGROY', datos_meses: {}, promedio_manual: null, stock_manual: 46, stock_redondeado_manual: 30, orden_fila: 10, activo: true }
 ]
 
+/** Bucket privado con las fotos o PDF de la OC del ERP (migración 202611190001) */
+export const OC_ERP_BUCKET = 'ordenes-compra-erp'
+const OC_ERP_TIPOS = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+const OC_ERP_MAX_BYTES = 10 * 1024 * 1024
+
 export const projectionService = {
+  /** Valida y sube la foto o PDF de la OC del ERP. Devuelve la ruta dentro del bucket. */
+  async uploadOcErp(file: File, numeroOrden: string): Promise<string> {
+    if (!OC_ERP_TIPOS.includes(file.type)) {
+      throw new Error('La orden de compra debe ser una foto (JPG, PNG o WEBP) o un PDF.')
+    }
+    if (file.size > OC_ERP_MAX_BYTES) {
+      throw new Error('El archivo pesa más de 10 MB. Toma la foto con menos resolución o comprímela.')
+    }
+    const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '')
+    const carpeta = numeroOrden.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '_')
+    const path = `${carpeta}/${Date.now()}.${ext}`
+    const { error } = await supabase.storage.from(OC_ERP_BUCKET).upload(path, file, {
+      contentType: file.type,
+      upsert: false
+    })
+    if (error) throw new Error(`No se pudo subir la orden de compra: ${error.message}`)
+    return path
+  },
+
+  /** URL temporal (1 hora) para ver la OC del ERP de una orden. */
+  async getOcErpUrl(path: string): Promise<string | null> {
+    const { data, error } = await supabase.storage.from(OC_ERP_BUCKET).createSignedUrl(path, 3600)
+    return error ? null : data?.signedUrl ?? null
+  },
+
   // Almacenamiento seguro e inmutable de snapshots de órdenes
   getSnapshotFromStorage(id_orden?: number | null, numero_orden?: string | null): any {
     try {
@@ -681,7 +712,8 @@ export const projectionService = {
   async createImportOrderFromProjection(
     numeroOrden: string,
     tipoContenedor: '40FT' | '20FT' | 'LCL',
-    selectedRows: CalculatedProjectionRow[]
+    selectedRows: CalculatedProjectionRow[],
+    evidencia?: OcErpEvidencia
   ): Promise<{ success: boolean; id_orden?: number; error?: string }> {
     if (!numeroOrden.trim()) {
       return { success: false, error: 'El número de orden es obligatorio.' }
@@ -703,14 +735,20 @@ export const projectionService = {
 
       if (existingOrd?.id_orden) {
         targetIdOrden = existingOrd.id_orden
-        await supabase
+        // La base exige el n.° y la foto de la OC del ERP para pasar a TRANSITO (trg_validar_aprobacion_orden)
+        const { error: emitErr } = await supabase
           .from('orden_importacion')
           .update({
             estado: 'TRANSITO',
             tipo_contenedor: tipoContenedor,
-            fecha_emision: new Date().toISOString().split('T')[0]
+            fecha_emision: new Date().toISOString().split('T')[0],
+            numero_oc_erp: evidencia?.numero_oc_erp ?? null,
+            oc_erp_path: evidencia?.oc_erp_path ?? null
           })
           .eq('id_orden', targetIdOrden)
+        if (emitErr) {
+          return { success: false, error: emitErr.message }
+        }
 
         // Limpiar detalles previos si los hubiera para insertar el nuevo cálculo
         await supabase
@@ -724,7 +762,9 @@ export const projectionService = {
             numero_orden: numeroOrden.trim().toUpperCase(),
             estado: 'TRANSITO',
             tipo_contenedor: tipoContenedor,
-            fecha_emision: new Date().toISOString().split('T')[0]
+            fecha_emision: new Date().toISOString().split('T')[0],
+            numero_oc_erp: evidencia?.numero_oc_erp ?? null,
+            oc_erp_path: evidencia?.oc_erp_path ?? null
           })
           .select('id_orden')
           .single()
@@ -815,6 +855,10 @@ export const projectionService = {
         total_items,
         total_unidades,
         snapshot_proyeccion,
+        numero_oc_erp,
+        oc_erp_path,
+        fecha_aprobacion,
+        aprobador:aprobado_por ( nombre_completo ),
         proveedor ( id_proveedor, razon_social ),
         detalle_orden (
           id_detalle,
@@ -887,6 +931,10 @@ export const projectionService = {
       return {
         id_orden: ord.id_orden,
         numero_orden: ord.numero_orden,
+        numero_oc_erp: ord.numero_oc_erp ?? null,
+        oc_erp_path: ord.oc_erp_path ?? null,
+        aprobado_por_nombre: ord.aprobador?.nombre_completo ?? null,
+        fecha_aprobacion_db: ord.fecha_aprobacion ?? null,
         descripcion: ord.descripcion || `Orden ${ord.numero_orden}`,
         id_plantilla: ord.id_plantilla ?? null,
         id_proveedor: ord.id_proveedor,

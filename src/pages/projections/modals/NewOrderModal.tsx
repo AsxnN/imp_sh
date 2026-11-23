@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import { useEscape } from '../../../lib/useEscape'
 import { projectionService } from '../../../services/projectionService'
 import type { ProjectionTemplate } from '../../../types/projections'
 
@@ -10,9 +11,9 @@ interface SupplierOption {
 type Contenedor = '20FT' | '40FT' | 'LCL'
 
 const CONTENEDORES: { value: Contenedor; label: string; descripcion: string }[] = [
-  { value: '40FT', label: '40 pies', descripcion: 'Contenedor completo estándar (~67 m³).' },
-  { value: '20FT', label: '20 pies', descripcion: 'Contenedor completo pequeño (~33 m³).' },
-  { value: 'LCL', label: 'Carga consolidada', descripcion: 'LCL: se comparte el contenedor con otros importadores.' }
+  { value: '40FT', label: '40 pies', descripcion: 'Contenedor completo estándar, unos 67 m³.' },
+  { value: '20FT', label: '20 pies', descripcion: 'Contenedor completo pequeño, unos 33 m³.' },
+  { value: 'LCL', label: 'Carga consolidada', descripcion: 'Se comparte el contenedor con otros importadores.' }
 ]
 
 interface NewOrderModalProps {
@@ -31,38 +32,48 @@ interface NewOrderModalProps {
 }
 
 /** Fase 1: crear la orden en Borrador. La proyección y la aprobación vienen después. */
-export function NewOrderModal({ isOpen, onClose, onSubmit, templates, existingOrderNumbers, suppliers }: NewOrderModalProps) {
+export function NewOrderModal(props: NewOrderModalProps) {
+  if (!props.isOpen) return null
+  return <NewOrderForm {...props} />
+}
+
+function NewOrderForm({ onClose, onSubmit, templates, existingOrderNumbers, suppliers }: NewOrderModalProps) {
   const [numeroOrden, setNumeroOrden] = useState('')
+  const [sugiriendo, setSugiriendo] = useState(true)
   const [descripcion, setDescripcion] = useState('')
-  const [idProveedor, setIdProveedor] = useState('')
+  const [idProveedor, setIdProveedor] = useState(() => (suppliers.length === 1 ? String(suppliers[0].id_proveedor) : ''))
   const [tipoContenedor, setTipoContenedor] = useState<Contenedor>('40FT')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (!isOpen) return
-    setErrorMsg(null)
-    setDescripcion('')
-    setTipoContenedor('40FT')
-    setIdProveedor(suppliers.length === 1 ? String(suppliers[0].id_proveedor) : '')
-    setNumeroOrden('')
-    void projectionService.getNextOrderNumber().then(setNumeroOrden).catch(() => setNumeroOrden(''))
-  }, [isOpen, templates, suppliers])
+  useEscape(() => !isSubmitting && onClose())
 
-  if (!isOpen) return null
+  // Correlativo sugerido; si el usuario ya escribió, no se pisa
+  useEffect(() => {
+    let vivo = true
+    projectionService
+      .getNextOrderNumber()
+      .then((n) => vivo && setNumeroOrden((actual) => actual || n))
+      .catch(() => undefined)
+      .finally(() => vivo && setSugiriendo(false))
+    return () => {
+      vivo = false
+    }
+  }, [])
 
   const cleanNum = numeroOrden.trim().toUpperCase()
   const duplicada = existingOrderNumbers.some((n) => n.toUpperCase() === cleanNum)
+  const proveedor = suppliers.find((s) => String(s.id_proveedor) === idProveedor)?.razon_social
+  const contenedor = CONTENEDORES.find((c) => c.value === tipoContenedor)?.label
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     setErrorMsg(null)
-    if (!cleanNum) return setErrorMsg('El número de orden es obligatorio.')
+    if (!cleanNum) return setErrorMsg('Escribe el número de la orden.')
     if (duplicada) return setErrorMsg(`La orden ${cleanNum} ya existe. Usa otro número.`)
-    // La plantilla (fórmulas de cálculo) se asigna automáticamente: la primera activa
+    // La plantilla (fórmulas de cálculo) se asigna sola: la primera activa
     const idPlantilla = templates[0]?.id_plantilla
     if (!idPlantilla) return setErrorMsg('No hay plantillas de cálculo activas.')
-
     setIsSubmitting(true)
     try {
       await onSubmit({
@@ -83,109 +94,105 @@ export function NewOrderModal({ isOpen, onClose, onSubmit, templates, existingOr
   return (
     <div className="modal-overlay" onClick={() => !isSubmitting && onClose()}>
       <div
-        className="modal-window"
+        className="modal-window pf-window loc-modal us-modal"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-order-title"
-        style={{ maxWidth: '640px' }}
       >
-        <div className="modal-header">
-          <div>
-            <h3 id="new-order-title">Nueva orden de importación</h3>
-            <p className="muted" style={{ margin: '4px 0 0', fontSize: '14px' }}>
-              Se crea en <strong>Borrador</strong>. Después calcularás la compra en la matriz de proyección.
-            </p>
+        <header className="pf-head">
+          <div className="pf-head-main">
+            <h2 id="new-order-title" className="pf-title">
+              Nueva orden de importación
+            </h2>
+            <p className="loc-modal-sub">Empieza como borrador. La compra se calcula después, en la matriz de proyección.</p>
           </div>
-          <button type="button" className="modal-close-btn" onClick={onClose} disabled={isSubmitting} aria-label="Cerrar">
-            ✕
+          <button type="button" className="button secondary button-sm" onClick={onClose} disabled={isSubmitting}>
+            Cerrar
           </button>
-        </div>
+        </header>
 
         {templates.length === 0 ? (
-          <p className="error notice" role="alert">
-            No hay plantillas de proyección activas. Se necesita al menos una para crear órdenes.
-          </p>
+          <div className="pf-section">
+            <p className="mi-alert is-danger" role="alert">
+              No hay plantillas de proyección activas. Se necesita al menos una para crear órdenes.
+            </p>
+          </div>
         ) : (
-          <form className="product-form" onSubmit={handleSubmit} noValidate>
-            <fieldset>
-              <legend>1. Identificación</legend>
-              <div className="number-grid">
-                <label>
-                  Número de orden
-                  <input
-                    value={numeroOrden}
-                    onChange={(e) => setNumeroOrden(e.target.value.toUpperCase())}
-                    placeholder="IMP-2026-001"
-                    aria-invalid={duplicada}
-                    style={{ fontWeight: 600, letterSpacing: '0.5px' }}
-                  />
-                  {duplicada ? (
-                    <span className="field-error">Ya existe una orden con ese número.</span>
-                  ) : (
-                    <span className="field-help">Correlativo sugerido del año. Puedes cambiarlo.</span>
-                  )}
-                </label>
-                <label>
-                  Proveedor
-                  <select value={idProveedor} onChange={(e) => setIdProveedor(e.target.value)}>
-                    <option value="">Por definir</option>
-                    {suppliers.map((s) => (
-                      <option key={s.id_proveedor} value={s.id_proveedor}>
-                        {s.razon_social}
-                      </option>
-                    ))}
-                  </select>
-                  {suppliers.length === 0 && (
-                    <span className="field-help">No hay proveedores. Regístralos en Maestros y empaque → Proveedores.</span>
-                  )}
-                </label>
-              </div>
-              <label style={{ marginTop: '12px' }}>
-                Descripción o campaña (opcional)
+          <form className="mc-form pf-section" onSubmit={handleSubmit} noValidate>
+            <div className="ct-row">
+              <label>
+                Número de orden
                 <input
-                  value={descripcion}
-                  onChange={(e) => setDescripcion(e.target.value)}
-                  placeholder="Ej. Reposición agencias diciembre 2026"
+                  value={numeroOrden}
+                  onChange={(e) => setNumeroOrden(e.target.value.toUpperCase())}
+                  placeholder={sugiriendo ? 'Buscando el siguiente…' : 'IMP-2026-001'}
+                  aria-invalid={duplicada}
+                  autoFocus
                 />
+                {duplicada ? (
+                  <span className="field-error">Ya existe una orden con ese número.</span>
+                ) : (
+                  <span className="us-help">Correlativo sugerido del año. Puedes cambiarlo.</span>
+                )}
               </label>
-            </fieldset>
-
-            <fieldset style={{ marginTop: '16px' }}>
-              <legend>2. Tipo de contenedor</legend>
-              <div className="choice-cards" role="radiogroup" aria-label="Tipo de contenedor">
-                {CONTENEDORES.map((c) => (
-                  <label key={c.value} className={`choice-card ${tipoContenedor === c.value ? 'selected' : ''}`}>
-                    <input type="radio" name="contenedor" checked={tipoContenedor === c.value} onChange={() => setTipoContenedor(c.value)} />
-                    <span className="choice-card-title">{c.label}</span>
-                    <span className="choice-card-text">{c.descripcion}</span>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-
-            <div className="empaque-jerarquia" style={{ marginTop: '16px' }}>
-              <div className="empaque-total">
-                <span>Resumen</span>
-                <strong>
-                  {cleanNum || 'Sin número'} · {CONTENEDORES.find((c) => c.value === tipoContenedor)?.label} ·{' '}
-                  {suppliers.find((s) => String(s.id_proveedor) === idProveedor)?.razon_social ?? 'Proveedor por definir'}
-                </strong>
-              </div>
+              <label>
+                Proveedor
+                <select className="mp-select" value={idProveedor} onChange={(e) => setIdProveedor(e.target.value)}>
+                  <option value="">Por definir</option>
+                  {suppliers.map((s) => (
+                    <option key={s.id_proveedor} value={s.id_proveedor}>
+                      {s.razon_social}
+                    </option>
+                  ))}
+                </select>
+                {suppliers.length === 0 && (
+                  <span className="us-help is-warning">No hay proveedores. Regístralos en Maestros y empaque.</span>
+                )}
+              </label>
             </div>
+            <label>
+              Descripción o campaña (opcional)
+              <input
+                value={descripcion}
+                onChange={(e) => setDescripcion(e.target.value)}
+                placeholder="Reposición de agencias, diciembre 2026"
+              />
+            </label>
+
+            <fieldset className="mc-modes no-three">
+              <legend>Tipo de contenedor</legend>
+              {CONTENEDORES.map((c) => (
+                <label key={c.value} className={`mc-mode${tipoContenedor === c.value ? ' is-selected' : ''}`}>
+                  <input
+                    type="radio"
+                    name="no-contenedor"
+                    checked={tipoContenedor === c.value}
+                    onChange={() => setTipoContenedor(c.value)}
+                  />
+                  <span className="mc-mode-title">{c.label}</span>
+                  <span className="mc-mode-text">{c.descripcion}</span>
+                </label>
+              ))}
+            </fieldset>
+
+            <p className="pf-note">
+              Se creará {cleanNum || 'la orden'} en un contenedor de {contenedor?.toLowerCase()}, con{' '}
+              {proveedor ? `el proveedor ${proveedor}` : 'el proveedor por definir'}.
+            </p>
 
             {errorMsg && (
-              <p className="error notice" role="alert" style={{ marginTop: '14px' }}>
+              <p className="mi-alert is-danger" role="alert">
                 {errorMsg}
               </p>
             )}
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '18px' }}>
-              <button type="button" className="btn-secondary" onClick={onClose} disabled={isSubmitting}>
+            <div className="mc-form-actions">
+              <button type="button" className="button secondary" onClick={onClose} disabled={isSubmitting}>
                 Cancelar
               </button>
-              <button type="submit" className="btn-primary" disabled={isSubmitting || duplicada || !cleanNum}>
-                {isSubmitting ? 'Creando…' : 'Crear orden y abrir proyección'}
+              <button type="submit" className="button" disabled={isSubmitting || duplicada || !cleanNum}>
+                {isSubmitting ? 'Creando…' : 'Crear orden y abrir la proyección'}
               </button>
             </div>
           </form>

@@ -6,6 +6,7 @@ import {
   TIPOS_EMPAQUE,
   calcularPaleta,
   capitalizar,
+  concordar,
   describirEmpaque,
   etiquetaModo,
   formatoNumero,
@@ -24,6 +25,8 @@ import {
   type Rule,
   type SerializedFormData
 } from '../types'
+
+const UNIDADES = ['UNIDAD', 'PIEZA', 'EQUIPO', 'CAJA', 'ROLLO', 'SET', 'METRO']
 
 type Props = {
   products: Product[]
@@ -99,6 +102,7 @@ export function ProductsSubView({
   // Filtros de tabla
   const [filterCategory, setFilterCategory] = useState('')
   const [search, setSearch] = useState('')
+  const [filterMode, setFilterMode] = useState<'' | 'PALETIZADO' | 'PICKING_CAJA' | 'SERIALIZADO'>('')
 
   const empaqueSingular = nombreEmpaque(tipoEmpaque, 1)
   const empaquePlural = nombreEmpaque(tipoEmpaque, 2)
@@ -280,7 +284,7 @@ export function ProductsSubView({
 
     setImageFile(null)
     setShowForm(true)
-    window.scrollTo({ top: 100, behavior: 'smooth' })
+    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   async function handleSave(e: FormEvent<HTMLFormElement>) {
@@ -371,439 +375,326 @@ export function ProductsSubView({
     }
   }
 
+  const modeCounts = useMemo(() => {
+    const counts: Record<string, number> = { PALETIZADO: 0, PICKING_CAJA: 0, SERIALIZADO: 0 }
+    for (const p of products) counts[normalizarModo(p.categoria?.modo_manejo)] += 1
+    return counts
+  }, [products])
+
+  const visible = useMemo(
+    () => (filterMode === '' ? filtered : filtered.filter((p) => normalizarModo(p.categoria?.modo_manejo) === filterMode)),
+    [filtered, filterMode]
+  )
+
+  const hasFilters = filterCategory !== '' || search !== '' || filterMode !== ''
+
   return (
-    <section className="panel master-section">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-        <div>
-          <h3 style={{ margin: 0 }}>Productos y empaque</h3>
-          <p className="muted" style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-            La categoría define cómo se maneja cada producto: paletizado, por caja o serializado.
-          </p>
-        </div>
-        {!showForm && (
-          <button className="button" style={{ margin: 0 }} type="button" onClick={startCreate}>
-            + Registrar producto
-          </button>
-        )}
-      </div>
-
-      {/* Formulario Unificado Dinámico */}
+    <section className="mp-view">
+      {/* Formulario de alta y edición */}
       {showForm && (
-        <div style={{ marginTop: '20px', padding: '24px', background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: '6px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-            <h4 style={{ margin: 0, fontSize: '1.1rem', color: 'var(--color-text-primary)' }}>
-              {editing ? `Editar producto: ${editing.sku}` : 'Registrar nuevo producto'}
-            </h4>
-            {selectedCategory && (
-              <span className="modo-pill" title={MODO_INFO[currentModo].resumen}>
-                Modo: {MODO_INFO[currentModo].label}
-              </span>
-            )}
-          </div>
+        <div className="mp-form-panel">
+          <header className="mp-form-head">
+            <div>
+              <h2 className="mp-form-title">{editing ? `Editar ${editing.sku}` : 'Registrar producto'}</h2>
+              <p className="mp-form-sub">
+                {selectedCategory
+                  ? `${MODO_INFO[currentModo].label}: ${MODO_INFO[currentModo].resumen}`
+                  : 'Elige la categoría primero: define si el producto va en paletas, por caja o por número de serie.'}
+              </p>
+            </div>
+            <button type="button" className="button secondary button-sm" onClick={resetForm}>
+              Cerrar
+            </button>
+          </header>
 
-          <form className="product-form" onSubmit={handleSave}>
-            {/* Bloque 1: Datos Comunes */}
-            <fieldset>
-              <legend>1. Datos generales del producto</legend>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
-                <label>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span>SKU (obligatorio y correlativo)</span>
-                    {!editing && (
-                      <button
-                        type="button"
-                        style={{
-                          background: 'transparent',
-                          border: 'none',
-                          color: 'var(--color-brand)',
-                          fontSize: '0.75rem',
-                          cursor: 'pointer',
-                          padding: 0,
-                          textDecoration: 'underline'
-                        }}
-                        onClick={async () => {
-                          const local = calcularSiguienteSkuLocal()
-                          setSku(local)
-                          try {
-                            const remote = await productoRepository.obtenerSiguienteSku()
-                            if (remote) setSku(remote)
-                          } catch {
-                            // Mantiene local
-                          }
-                        }}
-                      >
-                        ⚡ Siguiente SKU
-                      </button>
+          <form className="product-form mp-form" onSubmit={handleSave}>
+            <div className="mp-form-grid">
+              <div className="mp-form-main">
+                <fieldset className="mp-fieldset">
+                  <legend>Datos generales</legend>
+                  <div className="mp-fields mp-fields-2">
+                    <label>
+                      <span className="mp-label-row">
+                        <span>SKU</span>
+                        {!editing && (
+                          <button
+                            type="button"
+                            className="link-button mp-inline-link"
+                            onClick={async () => {
+                              const local = calcularSiguienteSkuLocal()
+                              setSku(local)
+                              try {
+                                const remote = await productoRepository.obtenerSiguienteSku()
+                                if (remote) setSku(remote)
+                              } catch {
+                                // Mantiene el calculado localmente
+                              }
+                            }}
+                          >
+                            Usar siguiente SKU
+                          </button>
+                        )}
+                      </span>
+                      <input
+                        value={sku}
+                        onChange={(e) => setSku(e.target.value.toUpperCase())}
+                        placeholder="SKU-00000"
+                        required
+                      />
+                    </label>
+
+                    <label>
+                      Nombre
+                      <input
+                        value={nombre}
+                        onChange={(e) => setNombre(e.target.value)}
+                        placeholder="Ej. Generador diésel 5.5 kVA"
+                        required
+                      />
+                    </label>
+
+                    <label>
+                      Categoría
+                      <select value={idCategoria} onChange={(e) => setIdCategoria(e.target.value)} required>
+                        <option value="">Selecciona una categoría</option>
+                        {selectableCategories.map((c) => (
+                          <option key={c.id_categoria} value={String(c.id_categoria)}>
+                            {c.nombre} ({etiquetaModo(c.modo_manejo).toLowerCase()})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label>
+                      Unidad de medida
+                      <select value={unidadMedida} onChange={(e) => setUnidadMedida(e.target.value)}>
+                        {UNIDADES.map((u) => (
+                          <option key={u} value={u}>
+                            {capitalizar(u.toLowerCase())}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    {!isSerializado && (
+                      <label>
+                        Peso de una unidad suelta (kg)
+                        <input
+                          type="number"
+                          step="0.001"
+                          min="0"
+                          value={pesoUnitario}
+                          onChange={(e) => setPesoUnitario(e.target.value)}
+                          placeholder="0.250"
+                        />
+                      </label>
                     )}
+
+                    <label>
+                      Costo unitario (USD)
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={costoUnitario}
+                        onChange={(e) => setCostoUnitario(e.target.value)}
+                        placeholder="120.00"
+                      />
+                    </label>
+
+                    <label>
+                      Clasificación ABC
+                      <select value={clasificacionAbc} onChange={(e) => setClasificacionAbc(e.target.value)}>
+                        <option value="A">A: alta rotación</option>
+                        <option value="B">B: rotación media</option>
+                        <option value="C">C: baja rotación</option>
+                      </select>
+                    </label>
+
+                    <label className="mp-check">
+                      <input type="checkbox" checked={activo} onChange={(e) => setActivo(e.target.checked)} />
+                      <span>Activo en el catálogo</span>
+                    </label>
                   </div>
-                  <input
-                    value={sku}
-                    onChange={(e) => setSku(e.target.value.toUpperCase())}
-                    placeholder="Ej. SKU-00000"
-                    required
-                  />
-                  <span style={{ fontSize: '0.72rem', color: 'var(--color-text-secondary)', display: 'block', marginTop: '2px' }}>
-                    Formato: SKU-00000 en adelante
-                  </span>
-                </label>
+                </fieldset>
 
-                <label>
-                  Nombre / Descripción (obligatorio)
-                  <input
-                    value={nombre}
-                    onChange={(e) => setNombre(e.target.value)}
-                    placeholder="Ej. Generador Diésel 5.5 kVA"
-                    required
-                  />
-                </label>
-
-                <label>
-                  Categoría (define el modo de manejo)
-                  <select value={idCategoria} onChange={(e) => setIdCategoria(e.target.value)} required>
-                    <option value="">Selecciona una categoría</option>
-                    {selectableCategories.map((c) => (
-                      <option key={c.id_categoria} value={String(c.id_categoria)}>
-                        {c.nombre} — {etiquetaModo(c.modo_manejo)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label>
-                  Unidad de medida
-                  <select value={unidadMedida} onChange={(e) => setUnidadMedida(e.target.value)}>
-                    <option value="UNIDAD">UNIDAD</option>
-                    <option value="PIEZA">PIEZA</option>
-                    <option value="EQUIPO">EQUIPO</option>
-                    <option value="CAJA">CAJA</option>
-                    <option value="ROLLO">ROLLO</option>
-                    <option value="SET">SET</option>
-                    <option value="METRO">METRO</option>
-                  </select>
-                </label>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', marginTop: '12px' }}>
-                {!isSerializado && (
-                  <label>
-                    Peso unitario suelto (kg)
-                    <input
-                      type="number"
-                      step="0.001"
-                      min="0"
-                      value={pesoUnitario}
-                      onChange={(e) => setPesoUnitario(e.target.value)}
-                      placeholder="0.250"
-                    />
-                  </label>
-                )}
-
-                <label>
-                  Costo unitario ($)
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={costoUnitario}
-                    onChange={(e) => setCostoUnitario(e.target.value)}
-                    placeholder="120.00"
-                  />
-                </label>
-
-                <label>
-                  Clasificación ABC
-                  <select value={clasificacionAbc} onChange={(e) => setClasificacionAbc(e.target.value)}>
-                    <option value="A">Clase A (Alta rotación/valor 80%)</option>
-                    <option value="B">Clase B (Rotación media 15%)</option>
-                    <option value="C">Clase C (Baja rotación 5%)</option>
-                  </select>
-                </label>
-
-                <label className="check" style={{ marginTop: '26px' }}>
-                  <input
-                    type="checkbox"
-                    checked={activo}
-                    onChange={(e) => setActivo(e.target.checked)}
-                  />
-                  Producto activo en el catálogo
-                </label>
-              </div>
-            </fieldset>
-
-            {/* Bloque 2 Dinámico: Paletizado vs Serializado */}
-            {isSerializado ? (
-              <fieldset style={{ marginTop: '16px' }}>
-                <legend>2. Ficha técnica del equipo (serializado)</legend>
-                <p className="muted" style={{ margin: '0 0 12px', fontSize: '0.85rem' }}>
-                  Cada unidad se identifica por su número de serie de fábrica. No lleva tag RFID, empaque, paletas ni puchos.
-                </p>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '12px' }}>
-                  <label>
-                    Peso del equipo (kg)
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.1"
-                      value={serialPesoKg}
-                      onChange={(e) => setSerialPesoKg(e.target.value)}
-                      placeholder="Ej. 185.5"
-                    />
-                  </label>
-
-                  <label>
-                    Largo (cm)
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.1"
-                      value={serialLargoCm}
-                      onChange={(e) => setSerialLargoCm(e.target.value)}
-                      placeholder="90.0"
-                    />
-                  </label>
-
-                  <label>
-                    Ancho (cm)
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.1"
-                      value={serialAnchoCm}
-                      onChange={(e) => setSerialAnchoCm(e.target.value)}
-                      placeholder="60.0"
-                    />
-                  </label>
-
-                  <label>
-                    Alto (cm)
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.1"
-                      value={serialAltoCm}
-                      onChange={(e) => setSerialAltoCm(e.target.value)}
-                      placeholder="75.0"
-                    />
-                  </label>
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px', marginTop: '12px' }}>
-                  <label>
-                    Ubicación permitida en almacén
-                    <select
-                      value={serialUbicacion}
-                      onChange={(e) => setSerialUbicacion(e.target.value as 'CAMPO' | 'RACK' | 'AMBAS')}
-                    >
-                      <option value="AMBAS">Ambas (Campo libre o rack reforzado)</option>
-                      <option value="CAMPO">Solo Campo / Piso libre (Sobredimensionado)</option>
-                      <option value="RACK">Solo Estantería Rack (Dimensiones estándar)</option>
-                    </select>
-                  </label>
-
-                  <label className="check" style={{ marginTop: '26px' }}>
-                    <input
-                      type="checkbox"
-                      checked={serialRequiereIzaje}
-                      onChange={(e) => setSerialRequiereIzaje(e.target.checked)}
-                    />
-                    Requiere equipo de izaje mecánico (grúa / montacargas pesado)
-                  </label>
-                </div>
-
-                {serialVolumenM3 && (
-                  <div className="metrics" style={{ marginTop: '12px' }}>
-                    <span>Volumen unitario: {serialVolumenM3.toFixed(3)} m³</span>
-                    <span>Dimensiones: {serialLargoCm} × {serialAnchoCm} × {serialAltoCm} cm</span>
-                    {serialPesoKg && <strong>Peso: {serialPesoKg} kg</strong>}
-                  </div>
-                )}
-
-                <label style={{ display: 'grid', gap: '6px', margin: '12px 0 0', fontWeight: 600, fontSize: '0.85rem' }}>
-                  Notas técnicas y de mantenimiento
-                  <input
-                    value={serialNotas}
-                    onChange={(e) => setSerialNotas(e.target.value)}
-                    placeholder="Ej. Requiere chequeo de aceite hidráulico antes de despacho."
-                  />
-                </label>
-              </fieldset>
-            ) : (
-              <fieldset style={{ marginTop: '16px' }}>
-                <legend>{usaPaleta ? '2. Empaque y paletizado' : '2. Empaque (por caja, sin paletizar)'}</legend>
-                <p className="muted" style={{ margin: '0 0 12px', fontSize: '0.85rem' }}>
-                  {usaPaleta
-                    ? `Las paletas completas siempre van cerradas. Solo el pucho puede tener 1 ${empaqueSingular} abierto.`
-                    : `Se controla por empaques cerrados y 1 empaque abierto como máximo. No lleva paletas ni tag RFID.`}
-                </p>
-
-                <div className="number-grid">
-                  <label>
-                    Tipo de empaque
-                    <select value={tipoEmpaque} onChange={(e) => setTipoEmpaque(e.target.value)}>
-                      {TIPOS_EMPAQUE.map((t) => (
-                        <option key={t.value} value={t.value}>
-                          {capitalizar(t.singular)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label>
-                    Unidades por {empaqueSingular}
-                    <input
-                      type="number"
-                      min="1"
-                      step="1"
-                      value={unidadesPorCaja}
-                      onChange={(e) => setUnidadesPorCaja(e.target.value)}
-                      required
-                    />
-                  </label>
-
-                  {usaPaleta && (
-                    <>
+                {isSerializado ? (
+                  <fieldset className="mp-fieldset">
+                    <legend>Ficha del equipo</legend>
+                    <p className="mp-hint">
+                      Cada unidad se identifica por su número de serie de fábrica. No lleva tag RFID, empaque ni paletas.
+                    </p>
+                    <div className="mp-fields mp-fields-4">
                       <label>
-                        {capitalizar(empaquePlural)} por fila
-                        <input
-                          type="number"
-                          min="1"
-                          step="1"
-                          value={cajasPorCamada}
-                          onChange={(e) => setCajasPorCamada(e.target.value)}
-                          required
-                        />
+                        Peso (kg)
+                        <input type="number" min="0" step="0.1" value={serialPesoKg} onChange={(e) => setSerialPesoKg(e.target.value)} placeholder="185.5" />
                       </label>
-
                       <label>
-                        Filas por paleta
-                        <input
-                          type="number"
-                          min="1"
-                          step="1"
-                          value={numeroCamadas}
-                          onChange={(e) => setNumeroCamadas(e.target.value)}
-                          required
-                        />
+                        Largo (cm)
+                        <input type="number" min="0" step="0.1" value={serialLargoCm} onChange={(e) => setSerialLargoCm(e.target.value)} placeholder="90" />
                       </label>
-                    </>
-                  )}
-                </div>
-
-                <EmpaqueJerarquia
-                  tipoEmpaque={tipoEmpaque}
-                  unidadesPorEmpaque={unidadesPorCaja}
-                  empaquesPorFila={cajasPorCamada}
-                  filasPorPaleta={numeroCamadas}
-                  usaPaleta={usaPaleta}
-                />
-
-                <p style={{ margin: '14px 0 6px', fontWeight: 600, fontSize: '0.86rem', color: 'var(--color-text-primary)' }}>
-                  Medidas y peso de {usaPaleta ? `cada ${empaqueSingular}` : 'cada caja'} (opcional)
-                </p>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '10px' }}>
-                  <label>
-                    Largo (cm)
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.1"
-                      value={largoCm}
-                      onChange={(e) => setLargoCm(e.target.value)}
-                      placeholder="40.0"
-                    />
-                  </label>
-                  <label>
-                    Ancho (cm)
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.1"
-                      value={anchoCm}
-                      onChange={(e) => setAnchoCm(e.target.value)}
-                      placeholder="30.0"
-                    />
-                  </label>
-                  <label>
-                    Alto (cm)
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.1"
-                      value={altoCm}
-                      onChange={(e) => setAltoCm(e.target.value)}
-                      placeholder="25.0"
-                    />
-                  </label>
-                  <label>
-                    Peso (kg)
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={pesoCajaKg}
-                      onChange={(e) => setPesoCajaKg(e.target.value)}
-                      placeholder="12.5"
-                    />
-                  </label>
-                </div>
-
-                {usaPaleta && (
-                  <>
-                    <div className="detail-stats-grid" style={{ marginTop: '12px' }}>
-                      <div className="stat-box">
-                        <span>Alto estimado de la paleta</span>
-                        <strong>{metrics.altoSugeridoCm ? `${metrics.altoSugeridoCm.toFixed(1)} cm` : '—'}</strong>
-                        <span>{altoCm || 0} cm × {metrics.filasPorPaleta} filas + 15 cm de tarima</span>
-                      </div>
-                      <div className="stat-box">
-                        <span>Peso estimado de la paleta</span>
-                        <strong>{metrics.pesoSugeridoKg ? `${metrics.pesoSugeridoKg.toFixed(1)} kg` : '—'}</strong>
-                        <span>{pesoCajaKg || 0} kg × {metrics.empaquesPorPaleta} {empaquePlural} + 25 kg de tarima</span>
-                      </div>
-                      <div className="stat-box">
-                        <span>Volumen de la paleta</span>
-                        <strong>{metrics.volPaletaM3 ? `${metrics.volPaletaM3.toFixed(3)} m³` : '—'}</strong>
-                        <span>{metrics.volCajaM3 ? `${metrics.volCajaM3.toFixed(4)} m³ por ${empaqueSingular}` : 'Ingresa las medidas'}</span>
-                      </div>
+                      <label>
+                        Ancho (cm)
+                        <input type="number" min="0" step="0.1" value={serialAnchoCm} onChange={(e) => setSerialAnchoCm(e.target.value)} placeholder="60" />
+                      </label>
+                      <label>
+                        Alto (cm)
+                        <input type="number" min="0" step="0.1" value={serialAltoCm} onChange={(e) => setSerialAltoCm(e.target.value)} placeholder="75" />
+                      </label>
+                    </div>
+                    <div className="mp-fields mp-fields-2">
+                      <label>
+                        Dónde se puede guardar
+                        <select value={serialUbicacion} onChange={(e) => setSerialUbicacion(e.target.value as 'CAMPO' | 'RACK' | 'AMBAS')}>
+                          <option value="AMBAS">En piso o en rack reforzado</option>
+                          <option value="CAMPO">Solo en piso (sobredimensionado)</option>
+                          <option value="RACK">Solo en rack</option>
+                        </select>
+                      </label>
+                      <label className="mp-check">
+                        <input type="checkbox" checked={serialRequiereIzaje} onChange={(e) => setSerialRequiereIzaje(e.target.checked)} />
+                        <span>Necesita grúa o montacargas pesado</span>
+                      </label>
+                    </div>
+                    <label>
+                      Notas técnicas
+                      <input value={serialNotas} onChange={(e) => setSerialNotas(e.target.value)} placeholder="Ej. Revisar aceite hidráulico antes del despacho" />
+                    </label>
+                  </fieldset>
+                ) : (
+                  <fieldset className="mp-fieldset">
+                    <legend>{usaPaleta ? 'Empaque y paletizado' : 'Empaque'}</legend>
+                    <p className="mp-hint">
+                      {usaPaleta
+                        ? `Las paletas completas van cerradas. Solo el pucho puede tener 1 ${empaqueSingular} ${concordar(tipoEmpaque, 1, "abiert")}.`
+                        : 'Se controla por empaques cerrados y como máximo 1 abierto. No lleva paletas ni tag RFID.'}
+                    </p>
+                    <div className="mp-fields mp-fields-4">
+                      <label>
+                        Tipo de empaque
+                        <select value={tipoEmpaque} onChange={(e) => setTipoEmpaque(e.target.value)}>
+                          {TIPOS_EMPAQUE.map((t) => (
+                            <option key={t.value} value={t.value}>
+                              {capitalizar(t.singular)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Unidades por {empaqueSingular}
+                        <input type="number" min="1" step="1" value={unidadesPorCaja} onChange={(e) => setUnidadesPorCaja(e.target.value)} required />
+                      </label>
+                      {usaPaleta && (
+                        <>
+                          <label>
+                            {capitalizar(empaquePlural)} por fila
+                            <input type="number" min="1" step="1" value={cajasPorCamada} onChange={(e) => setCajasPorCamada(e.target.value)} required />
+                          </label>
+                          <label>
+                            Filas por paleta
+                            <input type="number" min="1" step="1" value={numeroCamadas} onChange={(e) => setNumeroCamadas(e.target.value)} required />
+                          </label>
+                        </>
+                      )}
                     </div>
 
-                    <label style={{ display: 'grid', gap: '6px', margin: '12px 0 0', fontWeight: 600, fontSize: '0.85rem' }}>
-                      Notas del patrón de armado (opcional)
-                      <input
-                        value={notasArmado}
-                        onChange={(e) => setNotasArmado(e.target.value)}
-                        placeholder="Ej. Traba 3x2, orientar etiquetas hacia el exterior"
-                      />
-                    </label>
+                    <p className="mp-subhead">Medidas y peso de cada {empaqueSingular} (opcional)</p>
+                    <div className="mp-fields mp-fields-4">
+                      <label>
+                        Largo (cm)
+                        <input type="number" min="0" step="0.1" value={largoCm} onChange={(e) => setLargoCm(e.target.value)} placeholder="40" />
+                      </label>
+                      <label>
+                        Ancho (cm)
+                        <input type="number" min="0" step="0.1" value={anchoCm} onChange={(e) => setAnchoCm(e.target.value)} placeholder="30" />
+                      </label>
+                      <label>
+                        Alto (cm)
+                        <input type="number" min="0" step="0.1" value={altoCm} onChange={(e) => setAltoCm(e.target.value)} placeholder="25" />
+                      </label>
+                      <label>
+                        Peso (kg)
+                        <input type="number" min="0" step="0.01" value={pesoCajaKg} onChange={(e) => setPesoCajaKg(e.target.value)} placeholder="12.5" />
+                      </label>
+                    </div>
 
-                    <label style={{ display: 'grid', gap: '6px', margin: '12px 0 0', fontWeight: 600, fontSize: '0.85rem' }}>
-                      Diagrama del armado (PNG, JPG o WebP)
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                        onChange={handleFileChange}
-                      />
-                      {imageFile ? (
-                        <span style={{ fontSize: '0.8rem', color: 'var(--color-success)' }}>
-                          Archivo nuevo: {imageFile.name}
-                        </span>
-                      ) : currentImagePath ? (
-                        <span style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
-                          Diagrama guardado: {currentImagePath}
-                        </span>
-                      ) : null}
-                    </label>
+                    {usaPaleta && (
+                      <div className="mp-fields mp-fields-2">
+                        <label>
+                          Notas del armado (opcional)
+                          <input value={notasArmado} onChange={(e) => setNotasArmado(e.target.value)} placeholder="Ej. Traba 3x2, etiquetas hacia afuera" />
+                        </label>
+                        <label>
+                          Diagrama del armado (PNG, JPG o WebP)
+                          <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onChange={handleFileChange} />
+                          {imageFile ? (
+                            <span className="mp-file-note is-new">Nuevo: {imageFile.name}</span>
+                          ) : currentImagePath ? (
+                            <span className="mp-file-note">Guardado: {currentImagePath.split('/').pop()}</span>
+                          ) : null}
+                        </label>
+                      </div>
+                    )}
+                  </fieldset>
+                )}
+              </div>
+
+              {/* Resumen en vivo del empaque */}
+              <aside className="mp-preview" aria-live="polite">
+                <h3 className="mp-preview-title">{isSerializado ? 'Así se registra el equipo' : 'Así queda el empaque'}</h3>
+                {!selectedCategory ? (
+                  <p className="mp-hint">El resumen aparece al elegir la categoría.</p>
+                ) : isSerializado ? (
+                  <dl className="mp-preview-list">
+                    <div>
+                      <dt>Volumen por equipo</dt>
+                      <dd>{serialVolumenM3 ? `${serialVolumenM3.toFixed(3)} m³` : 'Ingresa las medidas'}</dd>
+                    </div>
+                    <div>
+                      <dt>Peso</dt>
+                      <dd>{serialPesoKg ? `${serialPesoKg} kg` : 'Sin dato'}</dd>
+                    </div>
+                    <div>
+                      <dt>Manipulación</dt>
+                      <dd>{serialRequiereIzaje ? 'Con equipo de izaje' : 'Manual o montacargas estándar'}</dd>
+                    </div>
+                  </dl>
+                ) : (
+                  <>
+                    <EmpaqueJerarquia
+                      tipoEmpaque={tipoEmpaque}
+                      unidadesPorEmpaque={unidadesPorCaja}
+                      empaquesPorFila={cajasPorCamada}
+                      filasPorPaleta={numeroCamadas}
+                      usaPaleta={usaPaleta}
+                    />
+                    {usaPaleta && (
+                      <dl className="mp-preview-list">
+                        <div>
+                          <dt>Alto de la paleta</dt>
+                          <dd>{metrics.altoSugeridoCm ? `${metrics.altoSugeridoCm.toFixed(0)} cm` : 'Falta el alto'}</dd>
+                        </div>
+                        <div>
+                          <dt>Peso de la paleta</dt>
+                          <dd>{metrics.pesoSugeridoKg ? `${metrics.pesoSugeridoKg.toFixed(1)} kg` : 'Falta el peso'}</dd>
+                        </div>
+                        <div>
+                          <dt>Volumen de la paleta</dt>
+                          <dd>{metrics.volPaletaM3 ? `${metrics.volPaletaM3.toFixed(3)} m³` : 'Faltan medidas'}</dd>
+                        </div>
+                      </dl>
+                    )}
+                    {usaPaleta && <p className="mp-hint">Incluye 15 cm y 25 kg de la tarima.</p>}
                   </>
                 )}
-              </fieldset>
-            )}
+              </aside>
+            </div>
 
-            <div style={{ display: 'flex', gap: '10px', marginTop: '18px' }}>
-              <button className="button" style={{ margin: 0 }} disabled={saving}>
+            <div className="mp-form-actions">
+              <button className="button" type="submit" disabled={saving}>
                 {saving ? 'Guardando…' : editing ? 'Guardar cambios' : 'Guardar producto'}
               </button>
-              <button className="button secondary" type="button" style={{ margin: 0 }} onClick={resetForm}>
+              <button className="button secondary" type="button" onClick={resetForm}>
                 Cancelar
               </button>
             </div>
@@ -811,184 +702,189 @@ export function ProductsSubView({
         </div>
       )}
 
-      {/* Controles de Búsqueda y Filtros de la Tabla */}
-      <div className="table-controls" style={{ marginTop: '20px' }}>
-        <div className="filter-group">
-          <label htmlFor="p-cat">Filtrar por categoría:</label>
-          <select id="p-cat" value={filterCategory} onChange={(e) => setFilterCategory(e.target.value)}>
-            <option value="">Todas las categorías ({products.length})</option>
-            {categories
-              .filter((c) => c.activo !== false || products.some((p) => String(p.id_categoria) === String(c.id_categoria)))
-              .map((c) => (
-                <option key={c.id_categoria} value={String(c.id_categoria)}>
-                  {c.nombre}
-                </option>
-              ))}
-          </select>
-        </div>
-
-        <div className="search-group">
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar por SKU o nombre de producto…"
-          />
-          {(filterCategory !== '' || search !== '') && (
-            <button
-              className="button secondary"
-              style={{ padding: '6px 12px', fontSize: '0.8rem', margin: 0 }}
-              type="button"
-              onClick={() => {
-                setFilterCategory('')
-                setSearch('')
-              }}
-            >
-              Restablecer
+      {/* Barra de búsqueda y filtros */}
+      <div className="mp-toolbar">
+        <input
+          type="search"
+          className="mp-search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Buscar por SKU o nombre"
+          aria-label="Buscar productos"
+        />
+        <select
+          className="mp-select"
+          value={filterCategory}
+          onChange={(e) => setFilterCategory(e.target.value)}
+          aria-label="Filtrar por categoría"
+        >
+          <option value="">Todas las categorías</option>
+          {categories
+            .filter((c) => c.activo !== false || products.some((p) => String(p.id_categoria) === String(c.id_categoria)))
+            .map((c) => (
+              <option key={c.id_categoria} value={String(c.id_categoria)}>
+                {c.nombre}
+              </option>
+            ))}
+        </select>
+        <div className="mp-segmented" role="group" aria-label="Filtrar por modo de manejo">
+          <button type="button" aria-pressed={filterMode === ''} onClick={() => setFilterMode('')}>
+            Todos <span>{products.length}</span>
+          </button>
+          {(['PALETIZADO', 'PICKING_CAJA', 'SERIALIZADO'] as const).map((m) => (
+            <button key={m} type="button" aria-pressed={filterMode === m} onClick={() => setFilterMode(m)}>
+              {MODO_INFO[m].label} <span>{modeCounts[m]}</span>
             </button>
-          )}
+          ))}
         </div>
+        {hasFilters && (
+          <button
+            type="button"
+            className="link-button"
+            onClick={() => {
+              setFilterCategory('')
+              setSearch('')
+              setFilterMode('')
+            }}
+          >
+            Quitar filtros
+          </button>
+        )}
+        {!showForm && (
+          <button className="button mp-toolbar-primary" type="button" onClick={startCreate}>
+            Registrar producto
+          </button>
+        )}
       </div>
 
-      {/* Tabla Unificada Adaptativa según Modo de Manejo */}
+      {/* Tabla de productos */}
       {loading ? (
-        <p className="muted">Cargando productos y especificaciones…</p>
-      ) : filtered.length === 0 ? (
-        <p className="empty-state">No se encontraron productos registrados.</p>
+        <p className="mp-state">Cargando productos…</p>
+      ) : products.length === 0 ? (
+        <div className="mp-state mp-state-empty">
+          <p>Aún no hay productos en el catálogo.</p>
+          <button className="button" type="button" onClick={startCreate}>
+            Registrar el primero
+          </button>
+        </div>
+      ) : visible.length === 0 ? (
+        <div className="mp-state mp-state-empty">
+          <p>Ningún producto coincide con la búsqueda.</p>
+        </div>
       ) : (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>SKU</th>
-                <th>Nombre</th>
-                <th>Categoría y modo</th>
-                <th>Unidad y costo</th>
-                <th>ABC</th>
-                <th>Empaque</th>
-                <th>Medidas y volumen</th>
-                <th>Estado</th>
-                <th>Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((p) => {
-                const modoProd = normalizarModo(p.categoria?.modo_manejo)
-                const esSerial = modoProd === 'SERIALIZADO'
-                const esPaletizado = modoProd === 'PALETIZADO'
-                const rule = getProductRule(p)
-                const serialProfile = getProductSerialProfile(p)
-                const r = leerRegla(rule)
-                const nCamadas = r.filasPorPaleta
+        <>
+          <p className="mp-count">
+            {visible.length === products.length
+              ? `${products.length} productos`
+              : `${visible.length} de ${products.length} productos`}
+          </p>
+          <div className="table-wrap mp-table">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Producto</th>
+                  <th scope="col">Categoría</th>
+                  <th scope="col">Empaque</th>
+                  <th scope="col">Medidas</th>
+                  <th scope="col" className="num-col">Costo</th>
+                  <th scope="col">ABC</th>
+                  <th scope="col"><span className="visually-hidden">Acciones</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((p) => {
+                  const modoProd = normalizarModo(p.categoria?.modo_manejo)
+                  const esSerial = modoProd === 'SERIALIZADO'
+                  const esPaletizado = modoProd === 'PALETIZADO'
+                  const rule = getProductRule(p)
+                  const serialProfile = getProductSerialProfile(p)
+                  const r = leerRegla(rule)
+                  const inactivo = p.activo === false
 
-                return (
-                  <tr key={p.id_producto}>
-                    <td><span className="sku-badge">{p.sku}</span></td>
-                    <td><strong>{p.nombre ?? p.descripcion}</strong></td>
-                    <td>
-                      <div><span className="category-pill">{p.categoria?.nombre ?? 'Sin categoría'}</span></div>
-                      <span className="modo-pill" style={{ marginTop: '4px' }}>{etiquetaModo(modoProd)}</span>
-                    </td>
-                    <td>
-                      <div>{p.unidad_medida ?? 'UNIDAD'}</div>
-                      <span style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
-                        {p.costo_unitario ? `$${Number(p.costo_unitario).toFixed(2)}` : '—'}
-                      </span>
-                    </td>
-                    <td>
-                      <span style={{
-                        fontWeight: 700,
-                        color: p.clasificacion_abc === 'A' ? 'var(--color-success)' : p.clasificacion_abc === 'B' ? 'var(--color-warning)' : 'var(--color-text-secondary)'
-                      }}>
-                        {p.clasificacion_abc ?? 'B'}
-                      </span>
-                    </td>
-                    <td>
-                      {esSerial ? (
-                        <div>
-                          <span style={{ fontWeight: 600 }}>Por número de serie</span>
-                          {serialProfile?.requiere_equipo_izaje && (
-                            <span className="category-pill" style={{ marginLeft: '6px' }}>
-                              Requiere izaje
+                  let medidas = '—'
+                  let medidasSub: string | null = null
+                  if (esSerial) {
+                    if (serialProfile?.largo_cm && serialProfile?.ancho_cm && serialProfile?.alto_cm) {
+                      medidas = `${serialProfile.largo_cm} × ${serialProfile.ancho_cm} × ${serialProfile.alto_cm} cm`
+                    }
+                    if (serialProfile?.peso_unitario_kg) medidasSub = `${serialProfile.peso_unitario_kg} kg por equipo`
+                  } else if (esPaletizado) {
+                    if (rule?.alto_caja_cm && r.filasPorPaleta) medidas = `Paleta de ${(rule.alto_caja_cm * r.filasPorPaleta + 15).toFixed(0)} cm de alto`
+                    if (rule?.volumen_total_m3) medidasSub = `${Number(rule.volumen_total_m3).toFixed(3)} m³`
+                  } else if (rule?.largo_caja_cm && rule?.ancho_caja_cm && rule?.alto_caja_cm) {
+                    medidas = `${rule.largo_caja_cm} × ${rule.ancho_caja_cm} × ${rule.alto_caja_cm} cm`
+                    medidasSub = 'Por caja'
+                  }
+
+                  return (
+                    <tr key={p.id_producto} className={inactivo ? 'is-inactive' : undefined}>
+                      <td className="mp-cell-product">
+                        <button type="button" className="mp-name-link" onClick={() => onViewDetail(p)}>
+                          {p.nombre ?? p.descripcion}
+                        </button>
+                        <span className="mp-sub">
+                          <span className="sku-badge">{p.sku}</span>
+                          {inactivo && <span className="mp-tag-inactive">Inactivo</span>}
+                        </span>
+                      </td>
+                      <td>
+                        <span className="mp-main">{p.categoria?.nombre ?? 'Sin categoría'}</span>
+                        <span className="mp-sub">{etiquetaModo(modoProd)}</span>
+                      </td>
+                      <td>
+                        {esSerial ? (
+                          <>
+                            <span className="mp-main">Por número de serie</span>
+                            <span className="mp-sub">
+                              {serialProfile?.ubicacion_permitida === 'CAMPO'
+                                ? 'Solo en piso'
+                                : serialProfile?.ubicacion_permitida === 'RACK'
+                                  ? 'Solo en rack'
+                                  : 'Piso o rack'}
+                              {serialProfile?.requiere_equipo_izaje ? ', requiere izaje' : ''}
                             </span>
-                          )}
-                          <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)' }}>
-                            Ubicación: {serialProfile?.ubicacion_permitida || 'AMBAS'}
-                          </div>
-                        </div>
-                      ) : rule ? (
-                        <div>
-                          <span>{describirEmpaque(rule, modoProd)}</span>
-                          {esPaletizado && (
-                            <div style={{ fontSize: '0.8rem', color: 'var(--color-brand)', fontWeight: 600 }}>
-                              1 paleta = {formatoNumero(r.empaquesPorPaleta)} {nombreEmpaque(r.tipoEmpaque)} · {formatoNumero(r.unidadesPorPaleta)} u
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="muted" style={{ fontSize: '0.8rem' }}>Sin empaque asignado</span>
-                      )}
-                    </td>
-                    <td>
-                      {esSerial ? (
-                        <div style={{ fontSize: '0.82rem' }}>
-                          {serialProfile?.largo_cm && serialProfile?.ancho_cm && serialProfile?.alto_cm ? (
-                            <div>{serialProfile.largo_cm}×{serialProfile.ancho_cm}×{serialProfile.alto_cm} cm</div>
-                          ) : '—'}
-                          {serialProfile?.peso_unitario_kg ? (
-                            <div style={{ color: 'var(--color-brand)', fontWeight: 600 }}>
-                              Peso: {serialProfile.peso_unitario_kg} kg
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : !esPaletizado ? (
-                        rule?.largo_caja_cm && rule?.ancho_caja_cm && rule?.alto_caja_cm ? (
-                          <div style={{ fontSize: '0.82rem' }}>
-                            Caja: {rule.largo_caja_cm}×{rule.ancho_caja_cm}×{rule.alto_caja_cm} cm
-                          </div>
-                        ) : '—'
-                      ) : rule?.volumen_total_m3 || (rule?.alto_caja_cm && nCamadas) ? (
-                        <div style={{ fontSize: '0.82rem' }}>
-                          {rule.alto_caja_cm && nCamadas ? <div>Alto: {(rule.alto_caja_cm * nCamadas + 15).toFixed(0)} cm</div> : null}
-                          {rule.volumen_total_m3 ? <div style={{ color: 'var(--color-brand)', fontWeight: 600 }}>Vol: {Number(rule.volumen_total_m3).toFixed(3)} m³</div> : null}
-                        </div>
-                      ) : '—'}
-                    </td>
-                    <td>
-                      <span className={p.activo !== false ? 'category-pill' : 'category-pill muted'}>
-                        {p.activo !== false ? 'Activo' : 'Inactivo'}
-                      </span>
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', gap: '6px' }}>
+                          </>
+                        ) : rule ? (
+                          <>
+                            <span className="mp-main">{describirEmpaque(rule, modoProd)}</span>
+                            {esPaletizado && (
+                              <span className="mp-sub">
+                                1 paleta = {formatoNumero(r.empaquesPorPaleta)} {nombreEmpaque(r.tipoEmpaque)}, {formatoNumero(r.unidadesPorPaleta)} u
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span className="mp-missing">Falta la regla de empaque</span>
+                        )}
+                      </td>
+                      <td>
+                        <span className="mp-main">{medidas}</span>
+                        {medidasSub && <span className="mp-sub">{medidasSub}</span>}
+                      </td>
+                      <td className="num-col">
+                        {p.costo_unitario ? `$${Number(p.costo_unitario).toFixed(2)}` : '—'}
+                        <span className="mp-sub">por {capitalizar((p.unidad_medida ?? 'unidad').toLowerCase()).toLowerCase()}</span>
+                      </td>
+                      <td>
+                        <span className={`mp-abc mp-abc-${(p.clasificacion_abc ?? 'B').toLowerCase()}`}>{p.clasificacion_abc ?? 'B'}</span>
+                      </td>
+                      <td className="mp-actions">
                         <button className="btn-detail" type="button" onClick={() => startEdit(p)}>
                           Editar
                         </button>
-                        <button className="btn-detail" type="button" onClick={() => onViewDetail(p)}>
-                          Ver ficha
-                        </button>
                         {onDeleteProduct && (
-                          <button
-                            className="btn-detail"
-                            type="button"
-                            style={{
-                              color: 'var(--color-danger)',
-                              borderColor: 'rgba(179, 64, 42, 0.3)'
-                            }}
-                            onClick={() => onDeleteProduct(p)}
-                            title={`Eliminar producto ${p.sku}`}
-                          >
+                          <button className="btn-detail-danger" type="button" onClick={() => onDeleteProduct(p)} aria-label={`Eliminar ${p.sku}`}>
                             Eliminar
                           </button>
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </section>
   )
