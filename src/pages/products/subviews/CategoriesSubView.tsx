@@ -1,8 +1,8 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { logCatalogChange } from '../../../lib/audit'
 import { MODOS_ACTIVOS, MODO_INFO, normalizarModo, type ModoActivo } from '../empaque'
 import { categoriaRepository } from '../repositories/CategoryRepository'
-import type { Category, ModoManejoCodigo, Product } from '../types'
+import type { Category, LineaCategoria, ModoManejoCodigo, Product } from '../types'
 
 type Props = {
   categories: Category[]
@@ -16,10 +16,26 @@ export function CategoriesSubView({ categories, products = [], loading, onRefres
   const [nombre, setNombre] = useState('')
   const [descripcion, setDescripcion] = useState('')
   const [modoManejo, setModoManejo] = useState<ModoManejoCodigo>('PALETIZADO')
+  const [linea, setLinea] = useState('ALMACEN')
+  const [lineas, setLineas] = useState<LineaCategoria[]>([])
   const [activo, setActivo] = useState(true)
   const [editing, setEditing] = useState<Category | null>(null)
   const [saving, setSaving] = useState(false)
   const [togglingId, setTogglingId] = useState<string | null>(null)
+
+  useEffect(() => {
+    categoriaRepository
+      .obtenerLineas()
+      .then(setLineas)
+      .catch((e: Error) => onError(e.message))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const nombreLinea = (codigo?: string) =>
+    lineas.find((l) => l.codigo === (codigo || 'ALMACEN'))?.nombre ?? (codigo === 'CONSTRUCCION' ? 'Construcción' : 'Almacén')
+  // Opciones del selector: activas, más la actual si se está editando una categoría con una línea ya desactivada
+  const lineasElegibles = lineas.filter((l) => l.activo || l.codigo === linea)
+  const lineaElegida = lineas.find((l) => l.codigo === linea)
 
   // Productos por categoría
   const productCount = useMemo(() => {
@@ -62,6 +78,7 @@ export function CategoriesSubView({ categories, products = [], loading, onRefres
       nombre: nameVal,
       descripcion: descVal,
       modo_manejo: modoManejo,
+      linea,
       activo
     }
 
@@ -103,6 +120,7 @@ export function CategoriesSubView({ categories, products = [], loading, onRefres
     setNombre(cat.nombre)
     setDescripcion(cat.descripcion ?? '')
     setModoManejo(normalizarModo(cat.modo_manejo))
+    setLinea(cat.linea || 'ALMACEN')
     setActivo(cat.activo !== false)
   }
 
@@ -111,6 +129,7 @@ export function CategoriesSubView({ categories, products = [], loading, onRefres
     setNombre('')
     setDescripcion('')
     setModoManejo('PALETIZADO')
+    setLinea('ALMACEN')
     setActivo(true)
   }
 
@@ -176,6 +195,9 @@ export function CategoriesSubView({ categories, products = [], loading, onRefres
                           </span>
                           <span className="mc-row-desc">{c.descripcion || 'Sin descripción'}</span>
                         </div>
+                        <span className={`mc-row-line${c.linea === 'CONSTRUCCION' ? ' is-construccion' : ''}`}>
+                          {nombreLinea(c.linea)}
+                        </span>
                         <span className="mc-row-count">
                           {count} {count === 1 ? 'producto' : 'productos'}
                         </span>
@@ -226,6 +248,19 @@ export function CategoriesSubView({ categories, products = [], loading, onRefres
               placeholder="Generadores, compresores y equipos industriales"
               required
             />
+          </label>
+
+          <label>
+            Línea
+            <select className="mp-select" value={linea} onChange={(e) => setLinea(e.target.value)}>
+              {lineasElegibles.length === 0 && <option value={linea}>{nombreLinea(linea)}</option>}
+              {lineasElegibles.map((l) => (
+                <option key={l.codigo} value={l.codigo}>
+                  {l.nombre}
+                </option>
+              ))}
+            </select>
+            {lineaElegida?.descripcion && <span className="mc-field-hint">{lineaElegida.descripcion}</span>}
           </label>
 
           <fieldset className="mc-modes">

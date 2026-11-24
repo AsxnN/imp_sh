@@ -38,6 +38,7 @@ export type ProductOption = {
   nombre: string
   modo_manejo: ModoManejoCodigo
   categoria_nombre?: string
+  unidad_medida?: string | null
   // Modos PALETIZADO y POR CAJA (regla de empaque)
   tipo_empaque: string
   unidades_por_caja: number
@@ -78,6 +79,7 @@ export function mapProductToOption(p: Product): ProductOption {
     nombre: p.nombre || '',
     modo_manejo: modo,
     categoria_nombre: cat?.nombre,
+    unidad_medida: p.unidad_medida ?? null,
     tipo_empaque: (r as any)?.tipo_empaque || 'CAJA',
     unidades_por_caja: (r as any)?.unidades_por_caja ?? 1,
     empaques_por_fila: Math.max(1, cCamada),

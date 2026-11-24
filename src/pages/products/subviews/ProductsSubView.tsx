@@ -12,7 +12,9 @@ import {
   formatoNumero,
   leerRegla,
   nombreEmpaque,
-  normalizarModo
+  MODOS_ACTIVOS,
+  normalizarModo,
+  type ModoActivo
 } from '../empaque'
 import { productoRepository } from '../repositories/ProductRepository'
 import { getEstrategiaManejo } from '../strategies/RegistroEstrategias'
@@ -69,6 +71,7 @@ export function ProductsSubView({
   const currentModo = normalizarModo(selectedCategory?.modo_manejo)
   const isSerializado = currentModo === 'SERIALIZADO'
   const usaPaleta = currentModo === 'PALETIZADO'
+  const esSuelto = currentModo === 'SUELTO_CAMPO'
 
   // Categorías seleccionables: solo activas (más la actual si se está editando)
   const selectableCategories = useMemo(
@@ -102,7 +105,7 @@ export function ProductsSubView({
   // Filtros de tabla
   const [filterCategory, setFilterCategory] = useState('')
   const [search, setSearch] = useState('')
-  const [filterMode, setFilterMode] = useState<'' | 'PALETIZADO' | 'PICKING_CAJA' | 'SERIALIZADO'>('')
+  const [filterMode, setFilterMode] = useState<'' | ModoActivo>('')
 
   const empaqueSingular = nombreEmpaque(tipoEmpaque, 1)
   const empaquePlural = nombreEmpaque(tipoEmpaque, 2)
@@ -297,7 +300,7 @@ export function ProductsSubView({
       return
     }
     if (!idCategoria) {
-      onError('Selecciona una categoría: define cómo se maneja el producto (paletizado, por caja o serializado).')
+      onError('Selecciona una categoría: define cómo se maneja el producto (paletizado, por caja, suelto en campo o serializado).')
       return
     }
 
@@ -342,6 +345,9 @@ export function ProductsSubView({
           notas: serialNotas
         }
         await strategy.guardarPerfil(targetId, serialData)
+      } else if (esSuelto) {
+        // Suelto en campo: no lleva regla de empaque; se cuenta por unidad
+        await strategy.guardarPerfil(targetId, {})
       } else {
         const packingData: PackingFormData = {
           tipo_empaque: tipoEmpaque,
@@ -376,7 +382,7 @@ export function ProductsSubView({
   }
 
   const modeCounts = useMemo(() => {
-    const counts: Record<string, number> = { PALETIZADO: 0, PICKING_CAJA: 0, SERIALIZADO: 0 }
+    const counts: Record<string, number> = { PALETIZADO: 0, PICKING_CAJA: 0, SUELTO_CAMPO: 0, SERIALIZADO: 0 }
     for (const p of products) counts[normalizarModo(p.categoria?.modo_manejo)] += 1
     return counts
   }, [products])
@@ -561,6 +567,14 @@ export function ProductsSubView({
                       <input value={serialNotas} onChange={(e) => setSerialNotas(e.target.value)} placeholder="Ej. Revisar aceite hidráulico antes del despacho" />
                     </label>
                   </fieldset>
+                ) : esSuelto ? (
+                  <fieldset className="mp-fieldset">
+                    <legend>Material suelto</legend>
+                    <p className="mp-hint">
+                      Se guarda en la zona de campo y se cuenta en números enteros, en su unidad de medida. No lleva cajas,
+                      paletas ni tag RFID, así que no necesita regla de empaque.
+                    </p>
+                  </fieldset>
                 ) : (
                   <fieldset className="mp-fieldset">
                     <legend>{usaPaleta ? 'Empaque y paletizado' : 'Empaque'}</legend>
@@ -641,9 +655,22 @@ export function ProductsSubView({
 
               {/* Resumen en vivo del empaque */}
               <aside className="mp-preview" aria-live="polite">
-                <h3 className="mp-preview-title">{isSerializado ? 'Así se registra el equipo' : 'Así queda el empaque'}</h3>
+                <h3 className="mp-preview-title">
+                  {isSerializado ? 'Así se registra el equipo' : esSuelto ? 'Así se controla' : 'Así queda el empaque'}
+                </h3>
                 {!selectedCategory ? (
                   <p className="mp-hint">El resumen aparece al elegir la categoría.</p>
+                ) : esSuelto ? (
+                  <dl className="mp-preview-list">
+                    <div>
+                      <dt>Dónde se guarda</dt>
+                      <dd>Zona de campo</dd>
+                    </div>
+                    <div>
+                      <dt>Cómo se cuenta</dt>
+                      <dd>{capitalizar(unidadMedida.toLowerCase())}, en números enteros</dd>
+                    </div>
+                  </dl>
                 ) : isSerializado ? (
                   <dl className="mp-preview-list">
                     <div>
@@ -731,7 +758,7 @@ export function ProductsSubView({
           <button type="button" aria-pressed={filterMode === ''} onClick={() => setFilterMode('')}>
             Todos <span>{products.length}</span>
           </button>
-          {(['PALETIZADO', 'PICKING_CAJA', 'SERIALIZADO'] as const).map((m) => (
+          {MODOS_ACTIVOS.map((m) => (
             <button key={m} type="button" aria-pressed={filterMode === m} onClick={() => setFilterMode(m)}>
               {MODO_INFO[m].label} <span>{modeCounts[m]}</span>
             </button>

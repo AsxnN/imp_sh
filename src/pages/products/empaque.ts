@@ -5,10 +5,11 @@ import type { ModoManejoCodigo, Rule } from './types'
  *  - PALETIZADO:   unidad -> empaque -> fila -> paleta (paletas con tag RFID)
  *  - PICKING_CAJA: unidad -> caja (control por conteo, sin paletas ni tags)
  *  - SERIALIZADO:  1 unidad = 1 número de serie (sin tag)
+ *  - SUELTO_CAMPO: unidades sueltas en la zona de campo (sin cajas, paletas ni tags), en números enteros
  */
-export type ModoActivo = 'PALETIZADO' | 'PICKING_CAJA' | 'SERIALIZADO'
+export type ModoActivo = 'PALETIZADO' | 'PICKING_CAJA' | 'SUELTO_CAMPO' | 'SERIALIZADO'
 
-export const MODOS_ACTIVOS: ModoActivo[] = ['PALETIZADO', 'PICKING_CAJA', 'SERIALIZADO']
+export const MODOS_ACTIVOS: ModoActivo[] = ['PALETIZADO', 'PICKING_CAJA', 'SUELTO_CAMPO', 'SERIALIZADO']
 
 export const MODO_INFO: Record<ModoActivo, { label: string; resumen: string }> = {
   PALETIZADO: {
@@ -18,6 +19,10 @@ export const MODO_INFO: Record<ModoActivo, { label: string; resumen: string }> =
   PICKING_CAJA: {
     label: 'Por caja',
     resumen: 'Unidad y caja, sin paletizar. Se controla por cajas cerradas y máximo 1 caja abierta.'
+  },
+  SUELTO_CAMPO: {
+    label: 'Suelto en campo',
+    resumen: 'Material que no se paletiza ni va en cajas (fierro, tubos, sacos). Se cuenta por unidad entera en la zona de campo.'
   },
   SERIALIZADO: {
     label: 'Serializado',
@@ -94,6 +99,7 @@ export function leerRegla(rule: Rule | null | undefined): CalculoPaleta & { tipo
 
 /** Una línea legible del empaque, p. ej. "20 u/paquete, 11 paquetes por fila, 9 filas". */
 export function describirEmpaque(rule: Rule | null | undefined, modo?: ModoManejoCodigo | null): string {
+  if (normalizarModo(modo) === 'SUELTO_CAMPO') return 'Suelto, se cuenta por unidad'
   if (!rule) return 'Sin empaque asignado'
   const r = leerRegla(rule)
   const singular = nombreEmpaque(r.tipoEmpaque, 1)

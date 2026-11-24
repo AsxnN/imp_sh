@@ -6,7 +6,7 @@ export type ProductoConstruccion = {
   sku: string
   nombre: string
   categoria: string
-  modo: 'PICKING_CAJA' | 'PALETIZADO'
+  modo: 'PICKING_CAJA' | 'PALETIZADO' | 'SUELTO_CAMPO'
   unidadesPorEmpaque: number
   tipoEmpaque: string
   disponible: number
@@ -66,7 +66,7 @@ export const despachoConstruccionService = {
     }
     const productos = ((data ?? []) as unknown as Fila[])
       .map((p) => ({ p, cat: uno(p.categoria), regla: uno(p.regla_empaque) }))
-      .filter(({ cat }) => cat?.modo_manejo === 'PICKING_CAJA' || cat?.modo_manejo === 'PALETIZADO')
+      .filter(({ cat }) => ['PICKING_CAJA', 'PALETIZADO', 'SUELTO_CAMPO'].includes(cat?.modo_manejo ?? ''))
     if (productos.length === 0) return []
     const ids = productos.map(({ p }) => p.id_producto)
 
@@ -111,11 +111,12 @@ export const despachoConstruccionService = {
         nombre: p.nombre,
         categoria: cat?.nombre ?? '',
         modo,
-        unidadesPorEmpaque: Math.max(1, Number(regla?.unidades_por_caja) || 1),
+        // Suelto en campo no tiene empaque: se cuenta por unidad
+        unidadesPorEmpaque: modo === 'SUELTO_CAMPO' ? 1 : Math.max(1, Number(regla?.unidades_por_caja) || 1),
         tipoEmpaque: regla?.tipo_empaque || 'CAJA',
-        // Igual que la base: por caja manda el conteo; paletizado, lo que hay en paletas activas
+        // Igual que la base: por caja y suelto manda el conteo; paletizado, lo que hay en paletas activas
         disponible:
-          modo === 'PICKING_CAJA' ? stock.get(p.id_producto) ?? 0 : propias.reduce((a, x) => a + x.unidades, 0),
+          modo === 'PALETIZADO' ? propias.reduce((a, x) => a + x.unidades, 0) : stock.get(p.id_producto) ?? 0,
         paletas: propias
       }
     })

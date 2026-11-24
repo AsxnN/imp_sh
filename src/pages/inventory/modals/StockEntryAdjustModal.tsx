@@ -23,8 +23,9 @@ type Props = {
  * Ingreso de stock según el modo de manejo del producto (todo vía RPC atómica):
  *  - Paletizado:  paleta completa o pucho (empaques cerrados + 1 abierto) con tag RFID
  *  - Por caja:    cajas cerradas + unidades sueltas (sin tag)
+ *  - Suelto en campo: cantidad entera en la zona de campo (sin cajas ni tag)
  *  - Serializado: equipo por número de serie (sin tag)
- * Modo "conteo": conteo físico absoluto de un producto Por caja.
+ * Modo "conteo": conteo físico absoluto de un producto Por caja o Suelto en campo.
  */
 export function StockEntryAdjustModal(props: Props) {
   if (!props.isOpen) return null
@@ -44,14 +45,18 @@ function StockForm({
   onSaved
 }: Props) {
   const productosElegibles = useMemo(
-    () => (mode === 'conteo' ? allProducts.filter((p) => normalizarModo(p.modo_manejo) === 'PICKING_CAJA') : allProducts),
+    () => (mode === 'conteo' ? allProducts.filter((p) => ['PICKING_CAJA', 'SUELTO_CAMPO'].includes(normalizarModo(p.modo_manejo))) : allProducts),
     [allProducts, mode]
   )
   const cantidadesDe = (id: string) => {
     const inv = inventory.find((i) => String(i.id_producto) === id)
     return mode === 'conteo'
-      ? { empaques: String(inv?.cajas_cerradas ?? 0), sueltas: String(inv?.unidades_caja_abierta ?? 0) }
-      : { empaques: '0', sueltas: '0' }
+      ? {
+          empaques: String(inv?.cajas_cerradas ?? 0),
+          sueltas: String(inv?.unidades_caja_abierta ?? 0),
+          cantidad: String(Number(inv?.stock_real) || 0)
+        }
+      : { empaques: '0', sueltas: '0', cantidad: '' }
   }
 
   const [productId, setProductId] = useState(
@@ -61,6 +66,7 @@ function StockForm({
   const [uidTag, setUidTag] = useState('')
   const [empaques, setEmpaques] = useState(() => cantidadesDe(productId).empaques)
   const [sueltas, setSueltas] = useState(() => cantidadesDe(productId).sueltas)
+  const [cantidad, setCantidad] = useState(() => cantidadesDe(productId).cantidad)
   const [numeroSerie, setNumeroSerie] = useState('')
   const [estadoSerie, setEstadoSerie] = useState<'DISPONIBLE' | 'EN_MANTENIMIENTO'>('DISPONIBLE')
   const [motivo, setMotivo] = useState(mode === 'conteo' ? 'Conteo físico' : 'Ingreso de stock')
@@ -91,8 +97,14 @@ function StockForm({
   const nEmpaques = Math.max(0, Math.floor(Number(empaques) || 0))
   const nSueltas = Math.max(0, Math.floor(Number(sueltas) || 0))
   const paletaCompleta = modo === 'PALETIZADO' && tipoPaleta === 'COMPLETO'
+  const esSuelto = modo === 'SUELTO_CAMPO'
+  // Suelto en campo: una sola cantidad, siempre en números enteros
+  const cantidadNum = cantidad.trim() === '' ? NaN : Number(cantidad)
+  const cantidadEntera = Number.isInteger(cantidadNum) ? cantidadNum : 0
+  const um = (producto?.unidad_medida || 'unidad').toLowerCase()
+  const umPlural = ['unidad', 'und', 'u', 'un'].includes(um) ? 'unidades' : um.endsWith('s') ? um : `${um}${/[aeiou]$/.test(um) ? 's' : 'es'}`
 
-  const unidades = modo === 'SERIALIZADO' ? 1 : paletaCompleta ? porPaleta * upc : nEmpaques * upc + nSueltas
+  const unidades = modo === 'SERIALIZADO' ? 1 : esSuelto ? Math.max(0, cantidadEntera) : paletaCompleta ? porPaleta * upc : nEmpaques * upc + nSueltas
   const diferencia = unidades - stockActual
 
   const singular = nombreEmpaque(tipo, 1)
@@ -103,6 +115,13 @@ function StockForm({
   function validar(): string | null {
     if (!warehouseId) return 'Elige un almacén.'
     if (!producto) return 'Elige un producto.'
+    if (esSuelto) {
+      if (cantidad.trim() === '' || !Number.isFinite(cantidadNum)) return 'Escribe la cantidad.'
+      if (!Number.isInteger(cantidadNum)) return 'La cantidad va en números enteros.'
+      if (cantidadNum < 0) return 'La cantidad no puede ser negativa.'
+      if (mode === 'ingreso' && cantidadNum === 0) return 'Indica cuántas entran.'
+      return null
+    }
     if (modo !== 'SERIALIZADO' && !producto.tiene_regla) return 'El producto no tiene regla de empaque. Complétala en Maestros y empaque.'
     if (modo === 'SERIALIZADO') return numeroSerie.trim() ? null : 'Escribe el número de serie.'
     if (modo === 'PALETIZADO' && !uidTag.trim()) return 'Escribe o sugiere el código del tag RFID.'
@@ -124,7 +143,16 @@ function StockForm({
     setSaving(true)
     setError(null)
     try {
-      if (mode === 'conteo') {
+      if (mode === 'conteo' && esSuelto) {
+        const { data, error: rpcErr } = await supabase.rpc('ajustar_stock_suelto', {
+          p_id_producto: producto!.id_producto,
+          p_id_almacen: warehouseId,
+          p_cantidad: cantidadEntera,
+          p_motivo: motivo
+        })
+        if (rpcErr) throw rpcErr
+        onSaved(`Guardaste el conteo de ${producto!.sku}: ${formatoNumero(Number(data?.stock_nuevo) || 0)} ${umPlural}.`)
+      } else if (mode === 'conteo') {
         const { data, error: rpcErr } = await supabase.rpc('ajustar_conteo_cajas', {
           p_id_producto: producto!.id_producto,
           p_id_almacen: warehouseId,
@@ -138,9 +166,11 @@ function StockForm({
         const datos =
           modo === 'SERIALIZADO'
             ? { numero_serie: numeroSerie.trim(), estado: estadoSerie }
-            : modo === 'PICKING_CAJA'
-              ? { cajas: nEmpaques, unidades_sueltas: nSueltas }
-              : { uid_tag: uidTag.trim().toUpperCase(), tipo_paleta: tipoPaleta, empaques: nEmpaques, unidades_sueltas: nSueltas }
+            : esSuelto
+              ? { cantidad: cantidadEntera }
+              : modo === 'PICKING_CAJA'
+                ? { cajas: nEmpaques, unidades_sueltas: nSueltas }
+                : { uid_tag: uidTag.trim().toUpperCase(), tipo_paleta: tipoPaleta, empaques: nEmpaques, unidades_sueltas: nSueltas }
         const { data, error: rpcErr } = await supabase.rpc('registrar_ingreso_inventario', {
           p_id_producto: producto!.id_producto,
           p_id_almacen: warehouseId,
@@ -176,12 +206,15 @@ function StockForm({
     const c = cantidadesDe(id)
     setEmpaques(c.empaques)
     setSueltas(c.sueltas)
+    setCantidad(c.cantidad)
   }
 
   const regla =
     modo === 'SERIALIZADO'
       ? 'Se registra 1 equipo por número de serie, sin tag RFID.'
-      : !producto?.tiene_regla
+      : esSuelto
+        ? `Se cuenta en ${umPlural}, en números enteros, en la zona de campo. Sin cajas, paletas ni tag.`
+        : !producto?.tiene_regla
         ? 'Falta la regla de empaque de este producto.'
         : modo === 'PICKING_CAJA'
           ? `1 ${singular} = ${formatoNumero(upc)} u. Se controla por ${singular}, sin paletas ni tag.`
@@ -199,7 +232,7 @@ function StockForm({
         <header className="pf-head">
           <div className="pf-head-main">
             <h2 id="stock-modal-title" className="pf-title">
-              {mode === 'conteo' ? 'Ajustar conteo por caja' : 'Ingresar stock'}
+              {mode === 'conteo' ? 'Ajustar conteo' : 'Ingresar stock'}
             </h2>
             <p className="loc-modal-sub">Almacén {warehouseName ?? 'sin elegir'}</p>
           </div>
@@ -212,7 +245,7 @@ function StockForm({
           <label>
             Producto
             <select className="mp-select" value={productId} onChange={(e) => cambiarProducto(e.target.value)}>
-              {productosElegibles.length === 0 && <option value="">No hay productos que se controlen por caja</option>}
+              {productosElegibles.length === 0 && <option value="">No hay productos por caja ni sueltos en campo</option>}
               {productosElegibles.map((p) => (
                 <option key={p.id_producto} value={String(p.id_producto)}>
                   {p.sku}, {p.nombre} ({MODO_INFO[normalizarModo(p.modo_manejo)].label.toLowerCase()})
@@ -220,7 +253,7 @@ function StockForm({
               ))}
             </select>
             {producto && (
-              <span className={producto.tiene_regla || modo === 'SERIALIZADO' ? 'us-help' : 'us-help is-warning'}>
+              <span className={producto.tiene_regla || modo === 'SERIALIZADO' || esSuelto ? 'us-help' : 'us-help is-warning'}>
                 <strong>{MODO_INFO[modo].label}.</strong> {regla}
               </span>
             )}
@@ -304,6 +337,30 @@ function StockForm({
             </>
           )}
 
+          {/* Suelto en campo: ingreso o conteo */}
+          {esSuelto && (
+            <>
+              {mode === 'conteo' && (
+                <p className="pf-note">
+                  Registrado: {formatoNumero(stockActual)} {umPlural} en la zona de campo. Escribe lo que cuentas ahora.
+                </p>
+              )}
+              <label>
+                {mode === 'conteo' ? 'Cantidad contada' : 'Cantidad que entra'}
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={mode === 'conteo' ? 0 : 1}
+                  step="1"
+                  value={cantidad}
+                  onChange={(e) => setCantidad(e.target.value)}
+                  placeholder="0"
+                />
+                <span className="us-help">En {umPlural}, solo números enteros.</span>
+              </label>
+            </>
+          )}
+
           {/* Serializado */}
           {mode === 'ingreso' && modo === 'SERIALIZADO' && (
             <div className="ct-row">
@@ -334,13 +391,17 @@ function StockForm({
             <dl className="st-result">
               <div>
                 <dt>{mode === 'conteo' ? 'Stock después del conteo' : 'Unidades que ingresan'}</dt>
-                <dd>{formatoNumero(unidades)} u</dd>
+                <dd>
+                  {formatoNumero(unidades)} {esSuelto ? umPlural : 'u'}
+                </dd>
               </div>
               {mode === 'conteo' && (
                 <div>
                   <dt>Diferencia con lo registrado</dt>
                   <dd className={diferencia < 0 ? 'is-down' : diferencia > 0 ? 'is-up' : undefined}>
-                    {diferencia === 0 ? 'Sin cambios' : `${diferencia > 0 ? '+' : '−'}${formatoNumero(Math.abs(diferencia))} u`}
+                    {diferencia === 0
+                      ? 'Sin cambios'
+                      : `${diferencia > 0 ? '+' : '−'}${formatoNumero(Math.abs(diferencia))} ${esSuelto ? umPlural : 'u'}`}
                   </dd>
                 </div>
               )}

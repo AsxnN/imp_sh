@@ -1,9 +1,10 @@
 import { supabase } from '../../../lib/supabase'
-import type { Category, ModoManejo } from '../types'
+import type { Category, LineaCategoria, ModoManejo } from '../types'
 
 export interface CategoriaRepository {
   obtenerTodas(): Promise<Category[]>
   obtenerModosManejo(): Promise<ModoManejo[]>
+  obtenerLineas(): Promise<LineaCategoria[]>
   guardar(categoria: Partial<Category>): Promise<Category>
   cambiarEstado(idCategoria: number | string, activo: boolean): Promise<void>
 }
@@ -35,7 +36,7 @@ export class SupabaseCategoriaRepository implements CategoriaRepository {
     try {
       const { data, error } = await supabase
         .from('categoria')
-        .select('id_categoria, nombre, descripcion, modo_manejo, activo')
+        .select('id_categoria, nombre, descripcion, modo_manejo, linea, activo')
         .order('nombre')
 
       if (!error && data) {
@@ -78,73 +79,35 @@ export class SupabaseCategoriaRepository implements CategoriaRepository {
     return MODOS_DEFAULT
   }
 
+  async obtenerLineas(): Promise<LineaCategoria[]> {
+    const { data, error } = await supabase
+      .from('linea_categoria')
+      .select('codigo, nombre, descripcion, orden, activo')
+      .order('orden')
+    if (error) throw new Error(`No se pudieron cargar las líneas: ${error.message}`)
+    return (data ?? []) as LineaCategoria[]
+  }
+
   async guardar(categoria: Partial<Category>): Promise<Category> {
-    const payloadConModo: Record<string, unknown> = {
+    // Las columnas modo_manejo y linea existen en la BD real: si algo falla se informa, no se guarda a medias
+    const payload: Record<string, unknown> = {
       nombre: categoria.nombre?.trim(),
       descripcion: categoria.descripcion?.trim() || null,
       modo_manejo: categoria.modo_manejo || 'PALETIZADO',
+      linea: categoria.linea || 'ALMACEN',
       activo: categoria.activo !== false
     }
 
-    const payloadSinModo: Record<string, unknown> = {
-      nombre: categoria.nombre?.trim(),
-      descripcion: categoria.descripcion?.trim() || null,
-      activo: categoria.activo !== false
+    const consulta = categoria.id_categoria
+      ? supabase.from('categoria').update(payload).eq('id_categoria', categoria.id_categoria)
+      : supabase.from('categoria').insert(payload)
+    const { data, error } = await consulta.select().single()
+
+    if (error) {
+      if (error.code === '23505') throw new Error('Ya existe una categoría con ese nombre.')
+      throw new Error(`No se pudo guardar la categoría: ${error.message}`)
     }
-
-    // Intentar primero con modo_manejo
-    try {
-      if (categoria.id_categoria) {
-        const { data, error } = await supabase
-          .from('categoria')
-          .update(payloadConModo)
-          .eq('id_categoria', categoria.id_categoria)
-          .select()
-          .single()
-
-        if (!error && data) {
-          return data as Category
-        }
-      } else {
-        const { data, error } = await supabase
-          .from('categoria')
-          .insert(payloadConModo)
-          .select()
-          .single()
-
-        if (!error && data) {
-          return data as Category
-        }
-      }
-    } catch {
-      // Fallback si la columna no existe
-    }
-
-    // Fallback sin columna modo_manejo
-    if (categoria.id_categoria) {
-      const { data, error } = await supabase
-        .from('categoria')
-        .update(payloadSinModo)
-        .eq('id_categoria', categoria.id_categoria)
-        .select()
-        .single()
-
-      if (error) {
-        throw new Error(`Error al actualizar categoría: ${error.message}`)
-      }
-      return { ...(data as Category), modo_manejo: 'PALETIZADO' }
-    } else {
-      const { data, error } = await supabase
-        .from('categoria')
-        .insert(payloadSinModo)
-        .select()
-        .single()
-
-      if (error) {
-        throw new Error(`Error al crear categoría: ${error.message}`)
-      }
-      return { ...(data as Category), modo_manejo: 'PALETIZADO' }
-    }
+    return data as Category
   }
 
   async cambiarEstado(idCategoria: number | string, activo: boolean): Promise<void> {

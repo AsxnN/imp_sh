@@ -3336,7 +3336,7 @@ input[aria-invalid='true'] {
 
 .mc-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
   align-items: center;
   gap: 16px;
   padding: 10px 16px;
@@ -3395,6 +3395,24 @@ input[aria-invalid='true'] {
 .mc-row-actions {
   display: flex;
   gap: 6px;
+}
+
+/* Línea de la categoría: Almacén en gris; Construcción con el acento de marca */
+.mc-row-line {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.mc-row-line.is-construccion {
+  color: var(--color-brand);
+}
+
+.mc-field-hint {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--color-text-secondary);
 }
 
 /* Formulario lateral */

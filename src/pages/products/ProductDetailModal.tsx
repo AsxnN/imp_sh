@@ -65,6 +65,7 @@ export function ProductDetailModal({ product, onClose, onPackagingUpdated, onDel
   const modoManejo = normalizarModo(product?.categoria?.modo_manejo)
   const isSerializado = modoManejo === 'SERIALIZADO'
   const usaPaleta = modoManejo === 'PALETIZADO'
+  const esSuelto = modoManejo === 'SUELTO_CAMPO'
   const productId = product?.id_producto ?? null
   const imagePath = rule?.imagen_armado_path ?? null
 
@@ -324,7 +325,7 @@ export function ProductDetailModal({ product, onClose, onPackagingUpdated, onDel
             <dt>En almacén</dt>
             <dd>{loadingStock ? '…' : stockInfo ? `${num(stockInfo.unidades)} ${unidadMedida}` : 'Sin dato'}</dd>
           </div>
-          {!isSerializado && (
+          {usaPaleta && (
             <div>
               <dt>Paletas activas</dt>
               <dd>{loadingStock ? '…' : stockInfo ? num(stockInfo.paletas) : 'Sin dato'}</dd>
@@ -360,7 +361,18 @@ export function ProductDetailModal({ product, onClose, onPackagingUpdated, onDel
           </p>
         )}
 
-        {isSerializado ? (
+        {esSuelto ? (
+          /* ============================ SUELTO EN CAMPO ============================ */
+          <section className="pf-section" aria-labelledby="pf-suelto">
+            <h3 id="pf-suelto" className="pf-section-title">
+              Material suelto
+            </h3>
+            <p className="pf-note-text">
+              Se guarda en la zona de campo y se cuenta en {unidadMedida}, siempre en números enteros. No lleva cajas,
+              paletas ni tag RFID. Su stock se ingresa y se cuenta desde Inventario.
+            </p>
+          </section>
+        ) : isSerializado ? (
           /* ============================ EQUIPO SERIALIZADO ============================ */
           <>
             <section className="pf-section" aria-labelledby="pf-equipo">

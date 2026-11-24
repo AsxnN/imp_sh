@@ -6,6 +6,7 @@ import type { InventoryItem, ProductOption } from './types'
  * "Presentación" del stock de un producto en una sede, según su modo de manejo:
  *  - Paletizado: paletas completas + pucho (empaques cerrados + 1 abierto)
  *  - Por caja:   cajas cerradas + 1 caja abierta
+ *  - Suelto en campo: cantidad entera en la zona de campo
  *  - Serializado: equipos
  */
 export type Presentacion = {
@@ -41,6 +42,11 @@ export function calcularPresentacion(
 
   if (modo === 'SERIALIZADO') {
     return { ...base, principal: `${formatoNumero(equipos)} ${equipos === 1 ? 'equipo' : 'equipos'}`, detalle: 'Por número de serie' }
+  }
+
+  if (modo === 'SUELTO_CAMPO') {
+    const n = Number(item.stock_real) || 0
+    return { ...base, principal: `${formatoNumero(n)} ${n === 1 ? 'unidad suelta' : 'unidades sueltas'}`, detalle: 'En la zona de campo' }
   }
 
   if (modo === 'PICKING_CAJA') {

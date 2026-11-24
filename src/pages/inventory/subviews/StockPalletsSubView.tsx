@@ -248,7 +248,7 @@ export function StockPalletsSubView({
                               Ver equipos
                             </button>
                           )}
-                          {canOperate && pres.modo === 'PICKING_CAJA' && (
+                          {canOperate && (pres.modo === 'PICKING_CAJA' || pres.modo === 'SUELTO_CAMPO') && (
                             <button className="btn-detail" type="button" onClick={() => onAjustarConteo(item.id_producto)}>
                               Ajustar conteo
                             </button>

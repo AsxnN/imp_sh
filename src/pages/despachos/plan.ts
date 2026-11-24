@@ -17,6 +17,11 @@ export function enEmpaques(unidades: number, p: Pick<ProductoConstruccion, 'unid
 /** Qué pasa con el stock de una línea, con la misma regla que la base. */
 export function efectoLinea(p: ProductoConstruccion, cantidad: number): string {
   const queda = p.disponible - cantidad
+  if (p.modo === 'SUELTO_CAMPO') {
+    return queda <= 0
+      ? `${p.nombre}: se acaba en la zona de campo.`
+      : `${p.nombre}: quedan ${num(queda)} u sueltas en la zona de campo.`
+  }
   if (p.modo === 'PICKING_CAJA') {
     if (queda <= 0) return `${p.nombre}: se acaba en este almacén.`
     const cerradas = Math.floor(queda / p.unidadesPorEmpaque)

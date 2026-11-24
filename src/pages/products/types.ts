@@ -17,7 +17,17 @@ export type Category = {
   nombre: string
   descripcion: string | null
   modo_manejo?: ModoManejoCodigo
+  /** Línea de la categoría (tabla linea_categoria): ALMACEN, CONSTRUCCION… */
+  linea?: string
   activo?: boolean
+}
+
+export type LineaCategoria = {
+  codigo: string
+  nombre: string
+  descripcion: string | null
+  orden: number
+  activo: boolean
 }
 
 export type PerfilSerializado = {

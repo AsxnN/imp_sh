@@ -271,7 +271,7 @@ export function NuevoDespachoSubView({ almacen, agencias, productos, loading, on
                           {l.p.unidadesPorEmpaque > 1
                             ? `, ${l.p.tipoEmpaque === 'CAJA' ? 'caja' : 'empaque'} de ${num(l.p.unidadesPorEmpaque)} u`
                             : ''}
-                          {l.p.modo === 'PALETIZADO' ? ', paletizado' : ''}
+                          {l.p.modo === 'PALETIZADO' ? ', paletizado' : l.p.modo === 'SUELTO_CAMPO' ? ', suelto en campo' : ''}
                         </span>
                       </td>
                       <td className="num-col">{num(l.p.disponible)}</td>
