@@ -1,4 +1,5 @@
 import { supabase } from '../../../lib/supabase'
+import { SKU_EJEMPLO, siguienteSku } from '../sku'
 import type { PerfilSerializado, Product, ProductDetailed } from '../types'
 
 export interface ProductoEliminarResult {
@@ -369,29 +370,14 @@ export class SupabaseProductoRepository implements ProductoRepository {
         .from('producto')
         .select('sku')
 
-      if (!error && data && data.length > 0) {
-        let maxNum = -1
-        const regex = /^SKU-(\d+)$/i
-
-        for (const item of data) {
-          if (!item.sku) continue
-          const match = item.sku.trim().match(regex)
-          if (match) {
-            const num = parseInt(match[1], 10)
-            if (!isNaN(num) && num > maxNum) {
-              maxNum = num
-            }
-          }
-        }
-
-        const nextNum = maxNum >= 0 ? maxNum + 1 : 0
-        return `SKU-${String(nextNum).padStart(5, '0')}`
+      if (!error && data) {
+        return siguienteSku(data.map((item) => item.sku))
       }
     } catch {
       // Fallback
     }
 
-    return 'SKU-00000'
+    return SKU_EJEMPLO
   }
 }
 

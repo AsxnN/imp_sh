@@ -26,7 +26,7 @@ const templates: Record<ImportTarget, { headers: string; example: string; ayuda:
   },
   producto: {
     headers: 'sku,nombre,categoria,unidad_medida,peso_unitario_kg,costo_unitario,clasificacion_abc',
-    example: 'SKU-00030,Cinta de embalaje 2x100m,"Cintas, film y precintos",ROLLO,0.25,2.50,A\nSKU-00031,Luminaria panel LED 40W,Iluminación,UNIDAD,1.10,18.00,B',
+    example: 'SKU0030,Cinta de embalaje 2x100m,"Cintas, film y precintos",ROLLO,0.25,2.50,A\nSKU0031,Luminaria panel LED 40W,Iluminación,UNIDAD,1.10,18.00,B',
     ayuda: 'categoria: nombre exacto de una categoría existente; define el modo de manejo del producto.'
   },
   proveedor: {
@@ -36,7 +36,7 @@ const templates: Record<ImportTarget, { headers: string; example: string; ayuda:
   },
   regla_empaque: {
     headers: 'sku,tipo_empaque,unidades_por_empaque,empaques_por_fila,filas_por_paleta,largo_cm,ancho_cm,alto_cm,peso_kg',
-    example: 'SKU-0010,PAQUETE,20,11,9,40,30,25,4.5\nSKU-00022,CAJA,10,,,35,25,20,3.2',
+    example: 'SKU0010,PAQUETE,20,11,9,40,30,25,4.5\nSKU0022,CAJA,10,,,35,25,20,3.2',
     ayuda: 'tipo_empaque: CAJA, PAQUETE, BOLSA, ROLLO o FARDO. Para productos por caja deja vacíos empaques_por_fila y filas_por_paleta.'
   }
 }

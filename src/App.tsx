@@ -9,6 +9,7 @@ import { InventoryPage } from './pages/inventory'
 import { LoginPage } from './pages/LoginPage'
 import { MovementsPage } from './pages/movements'
 import { DespachosConstruccionPage } from './pages/despachos/DespachosConstruccionPage'
+import { CoolersPage } from './pages/coolers/CoolersPage'
 import { ProductsPage } from './pages/ProductsPage'
 import { ProjectionsPage } from './pages/projections'
 import { ReceptionsPage } from './pages/ReceptionsPage'
@@ -20,6 +21,7 @@ type Section =
   | 'inventario'
   | 'movimientos'
   | 'despachos'
+  | 'coolers'
   | 'recepciones'
   | 'auditorias'
   | 'ordenes'
@@ -166,6 +168,20 @@ const NAV_GROUPS: NavGroup[] = [
         visible: (p) => canAccess(p, 'INVENTARIO.VER', ['ADMINISTRADOR', 'OPERARIO']),
       },
       {
+        id: 'coolers',
+        label: 'Coolers',
+        hint: 'Avance del taller de coolers y envíos a agencias',
+        icon: icon(
+          <>
+            <rect x="3" y="7" width="18" height="13" rx="1" />
+            <path d="M3 11h18" />
+            <path d="M8 7V4h8v3" />
+            <path d="M10 15h4" />
+          </>,
+        ),
+        visible: (p) => canAccess(p, 'INVENTARIO.VER', ['ADMINISTRADOR', 'OPERARIO', 'AUDITOR', 'COMPRADOR']),
+      },
+      {
         id: 'auditorias',
         label: 'Auditorías ERI',
         hint: 'Conteos cíclicos y exactitud del inventario',
@@ -218,6 +234,7 @@ const SECTION_TITLES: Record<Section, string> = {
   inventario: 'Inventario y almacenes',
   movimientos: 'Movimientos y transferencias',
   despachos: 'Despachos de construcción',
+  coolers: 'Coolers',
   recepciones: 'Recepciones RFID',
   auditorias: 'Auditorías ERI',
   ordenes: 'Órdenes y proyecciones',
@@ -419,6 +436,13 @@ export default function App() {
             <MovementsPage onBack={() => setSection('dashboard')} />
           ) : section === 'despachos' ? (
             <DespachosConstruccionPage
+              onGoToAgencies={() => {
+                setProductsTab('agencias')
+                setSection('productos')
+              }}
+            />
+          ) : section === 'coolers' ? (
+            <CoolersPage
               onGoToAgencies={() => {
                 setProductsTab('agencias')
                 setSection('productos')

@@ -4940,13 +4940,40 @@ input[aria-invalid='true'] {
   font-variant-numeric: tabular-nums;
 }
 
-.loc-cell-sku {
-  margin-top: 2px;
+.loc-cell-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.loc-cell-tag {
+  font-size: 13px;
   font-weight: 600;
-  color: var(--color-text-primary);
+  color: var(--color-brand);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.loc-cell.is-pucho .loc-cell-tag {
+  color: var(--color-warning);
+}
+
+.loc-cell-name {
+  margin-top: 2px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--color-text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+}
+
+.loc-cell-qty {
+  font-size: 13px;
 }
 
 .loc-cell-qty,
@@ -7480,6 +7507,12 @@ input[aria-invalid='true'] {
   font-weight: 400;
   color: var(--color-text-secondary);
 }
+/* Con un producto elegido se listan todas sus paletas: la lista se desplaza en vez de alargar la ventana */
+.fx-tokens.ub-chips-scroll {
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
 
 /* MOD-01 Agencias (destinos de despachos de construcción) */
 .ag-head {
@@ -7619,4 +7652,287 @@ input[aria-invalid='true'] {
 }
 .dc-detail strong {
   font-variant-numeric: tabular-nums;
+}
+
+/* MOD-07 Coolers */
+.clr-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.clr-toolbar {
+  margin: 0;
+}
+
+.clr-section-title {
+  margin: 8px 0 12px;
+  font-family: 'Barlow Semi Condensed', sans-serif;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.clr-history {
+  margin-top: 8px;
+}
+
+.clr-tipos {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.clr-tipo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  cursor: pointer;
+}
+
+.clr-tipo input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.clr-tipo.is-active {
+  border-color: var(--color-brand);
+  background: var(--color-brand-soft);
+  box-shadow: inset 3px 0 0 var(--color-brand);
+}
+
+.clr-tipo:focus-within {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+
+.clr-tipo-label {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.clr-tipo-help {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.clr-codes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.clr-codes-entry {
+  display: flex;
+  gap: 8px;
+}
+
+.clr-codes-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.clr-codes-aviso {
+  margin: 0;
+}
+
+.clr-codes-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  color: var(--color-text-primary);
+}
+
+.clr-codes-head .btn-detail {
+  margin-left: auto;
+}
+
+.clr-codes-empty {
+  margin: 0;
+  padding: 16px;
+  border: 1px dashed var(--color-border);
+  border-radius: 6px;
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+
+.clr-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 240px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.clr-chips.is-static {
+  max-height: none;
+}
+
+.clr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px 3px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+}
+
+.clr-chips.is-static .clr-chip {
+  padding-right: 10px;
+}
+
+.clr-chip.is-other {
+  border-color: var(--color-warning);
+  color: var(--color-warning);
+}
+
+.clr-chip.is-match {
+  border-color: var(--color-brand);
+  background: var(--color-brand-soft);
+}
+
+.clr-chip-x {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.clr-chip-x:hover {
+  background: var(--color-canvas);
+  color: var(--color-danger);
+}
+
+.clr-photos {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.clr-photos.is-static {
+  grid-template-columns: repeat(auto-fill, minmax(140px, 180px));
+}
+
+.clr-photo {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-canvas);
+}
+
+.clr-photo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.clr-photo-x {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-surface);
+  color: var(--color-danger);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.clr-photo-open {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.clr-photo-add {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  aspect-ratio: 4 / 3;
+  border: 1px dashed var(--color-brand);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-brand);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.clr-photo-add:focus-within {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+
+.clr-photo-add input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.clr-photo-count {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--color-text-secondary);
+}
+
+.clr-photo-full {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(92vw, 960px);
+}
+
+.clr-photo-full img {
+  max-width: 100%;
+  max-height: 80vh;
+  border-radius: 6px;
+  background: var(--color-surface);
+}
+
+@media (max-width: 640px) {
+  .clr-codes-entry {
+    flex-direction: column;
+  }
+}
+
+/* Franja de 5 indicadores (Coolers): una fila en escritorio */
+@media (min-width: 1101px) {
+  .kpi-strip.is-5 {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
 }

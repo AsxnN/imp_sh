@@ -43,6 +43,7 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
   const [showAssignModal, setShowAssignModal] = useState(false)
   const [targetCell, setTargetCell] = useState<RackCell | null>(null)
   const [tagInput, setTagInput] = useState('')
+  const [assignProduct, setAssignProduct] = useState('')
   const [assignError, setAssignError] = useState<string | null>(null)
   const [savingAssign, setSavingAssign] = useState(false)
 
@@ -200,6 +201,44 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
   const isTargetRack = targetCell?.tipo_ubicacion === 'RACK'
   const isTargetCampo = targetCell?.tipo_ubicacion === 'CAMPO' || targetCell?.codigo_ubicacion?.includes('CAMPO')
 
+  // Paletas que se pueden elegir en la ventana de ubicar, agrupadas y filtrables por producto
+  const assignGroups = useMemo(
+    () =>
+      [
+        { titulo: 'Sin ubicar', lista: unassignedPallets },
+        ...(isTargetRack ? [{ titulo: 'En zona de campo', lista: campoPallets }] : [])
+      ].filter((g) => g.lista.length > 0),
+    [unassignedPallets, campoPallets, isTargetRack]
+  )
+
+  const assignProductOptions = useMemo(() => {
+    const map = new Map<string, { id: string; nombre: string; sku: string; count: number }>()
+    for (const g of assignGroups) {
+      for (const p of g.lista) {
+        const id = String(p.id_producto)
+        const actual = map.get(id)
+        if (actual) actual.count += 1
+        else map.set(id, { id, nombre: p.producto?.nombre ?? 'Sin producto', sku: p.producto?.sku ?? '', count: 1 })
+      }
+    }
+    return [...map.values()].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'))
+  }, [assignGroups])
+
+  const assignGroupsVisibles = useMemo(
+    () =>
+      assignGroups
+        .map((g) => ({
+          ...g,
+          lista: (assignProduct ? g.lista.filter((p) => String(p.id_producto) === assignProduct) : g.lista)
+            .slice()
+            .sort((a, b) => a.uid_tag.localeCompare(b.uid_tag, 'es', { numeric: true }))
+        }))
+        .filter((g) => g.lista.length > 0),
+    [assignGroups, assignProduct]
+  )
+  // Con un producto elegido se muestran todas sus paletas; sin filtro, solo las primeras
+  const assignTope = assignProduct ? Infinity : 12
+
   const campoIds = useMemo(() => new Set(campoPallets.map((p) => p.id_etiqueta)), [campoPallets])
   const ubicacionDe = (p: PalletRecord) =>
     campoIds.has(p.id_etiqueta)
@@ -337,6 +376,7 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
   function handleOpenAssign(cell: RackCell) {
     setTargetCell(cell)
     setTagInput('')
+    setAssignProduct('')
     setAssignError(null)
     setShowAssignModal(true)
   }
@@ -591,7 +631,7 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
                   const ocupadas = enCarril.filter((c) => c.paleta_ocupante !== null).length
                   // Todas las filas usan la misma cuadrícula: el fondo (P01) queda alineado a la derecha
                   const maxFondo = Math.max(1, ...enCarril.map((c) => c.posicion_fondo || 1))
-                  const columnas = { gridTemplateColumns: `repeat(${maxFondo}, minmax(104px, 1fr))` }
+                  const columnas = { gridTemplateColumns: `repeat(${maxFondo}, minmax(136px, 1fr))` }
                   return (
                     <article className="loc-lane" aria-labelledby={`loc-lane-${lane.id_carril}`}>
                       <header className="loc-lane-head">
@@ -652,14 +692,17 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
                                       title={cell.codigo_ubicacion}
                                       style={{ gridColumn: maxFondo - (cell.posicion_fondo || 1) + 1 }}
                                     >
-                                      <span className="loc-cell-pos">P{cell.posicion_fondo?.toString().padStart(2, '0')}</span>
+                                      <span className="loc-cell-top">
+                                        <span className="loc-cell-pos">P{cell.posicion_fondo?.toString().padStart(2, '0')}</span>
+                                        {p && <span className="loc-cell-tag">{p.uid_tag}</span>}
+                                      </span>
                                       {p ? (
                                         <>
-                                          <span className="loc-cell-sku" title={p.producto_nombre}>
-                                            {p.producto_sku}
+                                          <span className="loc-cell-name" title={`${p.producto_nombre} (${p.producto_sku})`}>
+                                            {p.producto_nombre}
                                           </span>
                                           <span className="loc-cell-qty">
-                                            {p.cantidad_paquetes} paq.{p.tipo_paleta === 'PUCHO' ? ', pucho' : ''}
+                                            {p.producto_sku}, {p.cantidad_paquetes} paq.{p.tipo_paleta === 'PUCHO' ? ', pucho' : ''}
                                           </span>
                                           <button
                                             type="button"
@@ -1066,19 +1109,37 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
                 )}
               </div>
 
-              {/* Atajos para cuando no hay lector: tocar una paleta llena el tag */}
-              {[
-                { titulo: 'Sin ubicar', lista: unassignedPallets },
-                ...(isTargetRack ? [{ titulo: 'En zona de campo', lista: campoPallets }] : [])
-              ]
-                .filter((g) => g.lista.length > 0)
-                .map((g) => (
+              {/* Atajos para cuando no hay lector: filtrar por producto y tocar una paleta llena el tag */}
+              {assignProductOptions.length > 0 && (
+                <label>
+                  Producto
+                  <select
+                    className="mp-select"
+                    value={assignProduct}
+                    onChange={(e) => {
+                      setAssignProduct(e.target.value)
+                      setAssignError(null)
+                    }}
+                  >
+                    <option value="">Todos los productos ({assignProductOptions.reduce((t, o) => t + o.count, 0)} paletas)</option>
+                    {assignProductOptions.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.nombre}
+                        {o.sku ? `, ${o.sku}` : ''} ({o.count} {o.count === 1 ? 'paleta' : 'paletas'})
+                      </option>
+                    ))}
+                  </select>
+                  <span className="mc-field-hint">Elige un producto para ver solo sus paletas y tocar la que vas a ubicar.</span>
+                </label>
+              )}
+
+              {assignGroupsVisibles.map((g) => (
                   <fieldset key={g.titulo} className="fx-group">
                     <legend>
                       {g.titulo} ({g.lista.length})
                     </legend>
-                    <div className="fx-tokens">
-                      {g.lista.slice(0, 12).map((p) => (
+                    <div className={`fx-tokens${assignProduct ? ' ub-chips-scroll' : ''}`}>
+                      {g.lista.slice(0, assignTope).map((p) => (
                         <button
                           key={p.id_etiqueta}
                           type="button"
@@ -1097,8 +1158,10 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
                         </button>
                       ))}
                     </div>
-                    {g.lista.length > 12 && (
-                      <span className="us-help">Y {g.lista.length - 12} más: escribe su tag para encontrarla.</span>
+                    {g.lista.length > assignTope && (
+                      <span className="us-help">
+                        Y {g.lista.length - assignTope} más: elige el producto arriba o escribe su tag.
+                      </span>
                     )}
                   </fieldset>
                 ))}

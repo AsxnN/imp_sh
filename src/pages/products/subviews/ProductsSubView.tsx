@@ -1,6 +1,7 @@
 import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react'
 import { logCatalogChange } from '../../../lib/audit'
 import { EmpaqueJerarquia } from '../components/EmpaqueJerarquia'
+import { SKU_EJEMPLO, siguienteSku } from '../sku'
 import {
   MODO_INFO,
   TIPOS_EMPAQUE,
@@ -193,27 +194,12 @@ export function ProductsSubView({
   }
 
   function calcularSiguienteSkuLocal(): string {
-    let maxNum = -1
-    const regex = /^SKU-(\d+)$/i
-
-    for (const p of products) {
-      if (!p.sku) continue
-      const match = p.sku.trim().match(regex)
-      if (match) {
-        const num = parseInt(match[1], 10)
-        if (!isNaN(num) && num > maxNum) {
-          maxNum = num
-        }
-      }
-    }
-
-    const nextNum = maxNum >= 0 ? maxNum + 1 : 0
-    return `SKU-${String(nextNum).padStart(5, '0')}`
+    return siguienteSku(products.map((p) => p.sku))
   }
 
   async function startCreate() {
     resetForm()
-    // 1. Asignar de inmediato el correlativo SKU-00000 local
+    // 1. Asignar de inmediato el correlativo SKU0001 local
     const localNextSku = calcularSiguienteSkuLocal()
     setSku(localNextSku)
     setShowForm(true)
@@ -444,7 +430,7 @@ export function ProductsSubView({
                       <input
                         value={sku}
                         onChange={(e) => setSku(e.target.value.toUpperCase())}
-                        placeholder="SKU-00000"
+                        placeholder={SKU_EJEMPLO}
                         required
                       />
                     </label>
