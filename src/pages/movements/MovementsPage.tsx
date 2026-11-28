@@ -1,6 +1,8 @@
 import { useState, useEffect, useMemo, type FormEvent } from 'react'
 import { supabase } from '../../lib/supabase'
+import { useAuth } from '../../auth/AuthProvider'
 import { locationService } from '../../services/locationService'
+import { destinoSalidaService, type DestinoSalida } from '../../services/destinoSalidaService'
 import type { PalletRecord } from '../../types/locations'
 import type {
   Warehouse,
@@ -19,11 +21,14 @@ import { ActivePalletsSubView } from './subviews/ActivePalletsSubView'
 import { MovementHistorySubView } from './subviews/MovementHistorySubView'
 import { MovementDetailModal } from './modals/MovementDetailModal'
 
-export function MovementsPage(_props: { onBack?: () => void }) {
+export function MovementsPage({ onGoToDestinations }: { onBack?: () => void; onGoToDestinations?: () => void }) {
+  const { profile } = useAuth()
+  const isAdmin = Boolean(profile?.roles.includes('ADMINISTRADOR'))
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
   const [selectedWarehouseId, setSelectedWarehouseId] = useState<number | null>(null)
   const [activePallets, setActivePallets] = useState<PalletRecord[]>([])
   const [movements, setMovements] = useState<MovementLog[]>([])
+  const [destinosSalida, setDestinosSalida] = useState<DestinoSalida[]>([])
 
   const [loading, setLoading] = useState(true)
   const [loadingPallets, setLoadingPallets] = useState(false)
@@ -31,8 +36,9 @@ export function MovementsPage(_props: { onBack?: () => void }) {
 
   // Formulario unificado de movimiento
   const [selectedPalletId, setSelectedPalletId] = useState<string>('')
-  const [destinationMode, setDestinationMode] = useState<DestinationMode>('INTERNAL')
+  const [destinationMode, setDestinationMode] = useState<DestinationMode>('SEDE')
   const [targetWarehouseId, setTargetWarehouseId] = useState<string>('')
+  const [destinoSalidaId, setDestinoSalidaId] = useState<string>('')
   const [tipoSalida, setTipoSalida] = useState<TipoSalida>('VENTA_CLIENTE')
   const [destinatario, setDestinatario] = useState('')
   const [documentoRef, setDocumentoRef] = useState('')
@@ -96,6 +102,7 @@ export function MovementsPage(_props: { onBack?: () => void }) {
         destino_almacen,
         producto ( sku, nombre, clasificacion_abc, unidad_medida ),
         destino:destino_almacen ( nombre ),
+        destino_salida:id_destino_salida ( nombre ),
         etiqueta_rfid ( uid_tag ),
         usuario ( nombre_completo )
       `)
@@ -111,6 +118,10 @@ export function MovementsPage(_props: { onBack?: () => void }) {
 
   useEffect(() => {
     void loadWarehouses()
+    destinoSalidaService
+      .listar()
+      .then((l) => setDestinosSalida(l.filter((d) => d.activo)))
+      .catch(() => setDestinosSalida([]))
   }, [])
 
   useEffect(() => {
@@ -141,19 +152,28 @@ export function MovementsPage(_props: { onBack?: () => void }) {
     setDispatchUnits(p ? String(p.cantidad_actual || p.cantidad_paquetes || 1) : '')
   }
 
-  // Sin otro almacén activo, la única opción es la salida fuera de la empresa
-  const effectiveMode: DestinationMode = availableDestinations.length === 0 ? 'OUTSIDE' : destinationMode
+  // Si la opción elegida no está disponible (sin otro almacén o sin destinos), se usa la siguiente que sí lo está
+  const effectiveMode: DestinationMode =
+    destinationMode === 'INTERNAL' && availableDestinations.length === 0
+      ? destinosSalida.length > 0
+        ? 'SEDE'
+        : 'OUTSIDE'
+      : destinationMode === 'SEDE' && destinosSalida.length === 0
+        ? 'OUTSIDE'
+        : destinationMode
 
   // Resumen métrico para el KPI strip
   const summary: MovementsSummary = useMemo(() => {
     // Misma clasificación que el historial: un traslado se cuenta una vez (su salida)
     const clases = movements.map((m) => ({ m, c: claseMovimiento(m) }))
     const salidas = clases.filter((x) => x.c === 'SALIDA')
+    const envios = clases.filter((x) => x.c === 'ENVIO')
     return {
       totalPaletas: activePallets.length,
       totalTransferencias: clases.filter((x) => x.c === 'TRASLADO_SALE').length,
       totalSalidas: salidas.length,
-      totalUnidadesMovidas: salidas.reduce((acc, x) => acc + (Number(x.m.cantidad_afectada) || 0), 0)
+      totalEnvios: envios.length,
+      totalUnidadesMovidas: [...salidas, ...envios].reduce((acc, x) => acc + (Number(x.m.cantidad_afectada) || 0), 0)
     }
   }, [activePallets, movements])
 
@@ -203,7 +223,12 @@ export function MovementsPage(_props: { onBack?: () => void }) {
 
         setSuccessMsg(msg)
       } else {
-        // --- CASO B: SALIDA DEFINITIVA FUERA DE LA EMPRESA ---
+        // --- CASO B: ENVÍO A UNA SEDE (solo se anota) O SALIDA FUERA DE LA EMPRESA ---
+        const esSede = effectiveMode === 'SEDE'
+        const destinoSel = esSede ? destinosSalida.find((d) => String(d.id_destino) === destinoSalidaId) : undefined
+        if (esSede && !destinoSel) {
+          throw new Error('Elige a qué sede o área va la paleta.')
+        }
         const totalUnits = Number(currentPallet.cantidad_actual) || Number(currentPallet.cantidad_paquetes) || 1
         const requestedUnits = Number(dispatchUnits) || totalUnits
         const units = Math.max(1, Math.min(requestedUnits, totalUnits))
@@ -216,10 +241,11 @@ export function MovementsPage(_props: { onBack?: () => void }) {
           productId: currentPallet.id_producto,
           units,
           cajas,
-          tipoSalida,
-          destinatario: destinatario.trim() || undefined,
+          tipoSalida: esSede ? 'ENVIO_SEDE' : tipoSalida,
+          destinatario: esSede ? undefined : destinatario.trim() || undefined,
           documento: documentoRef.trim() || undefined,
-          motivo: motivo.trim() || 'Salida definitiva fuera de la empresa'
+          motivo: motivo.trim() || (destinoSel ? `Envío a ${destinoSel.nombre}` : 'Salida definitiva fuera de la empresa'),
+          destinoSalida: destinoSel ? { id: destinoSel.id_destino, nombre: destinoSel.nombre } : undefined
         })
 
         setSuccessMsg(res.mensaje)
@@ -255,7 +281,8 @@ export function MovementsPage(_props: { onBack?: () => void }) {
         <div>
           <h1 className="page-title">Movimientos</h1>
           <p className="page-lead">
-            Traslada paletas entre almacenes o regístralas cuando salen de la empresa. Todo queda en el kardex.
+            Envía paletas a Store, Abastecimiento u otra sede, trasládalas entre almacenes o regístralas cuando salen de la
+            empresa. Todo queda en el kardex.
           </p>
         </div>
         <div className="page-head-actions">
@@ -324,6 +351,10 @@ export function MovementsPage(_props: { onBack?: () => void }) {
             <TransferOrDispatchSubView
               selectedWarehouse={selectedWarehouse}
               availableDestinations={availableDestinations}
+              destinosSalida={destinosSalida}
+              destinoSalidaId={destinoSalidaId}
+              onChangeDestinoSalidaId={setDestinoSalidaId}
+              onGoToDestinations={isAdmin ? onGoToDestinations : undefined}
               activePallets={activePallets}
               selectedPalletId={selectedPalletId}
               onSelectPalletId={selectPallet}

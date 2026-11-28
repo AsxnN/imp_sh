@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { BuscadorOpciones } from '../../../components/BuscadorOpciones'
 import { supabase } from '../../../lib/supabase'
 import { locationService } from '../../../services/locationService'
 import { MODO_INFO, capitalizar, concordar, formatoNumero, nombreEmpaque, normalizarModo } from '../../products/empaque'
@@ -47,6 +48,15 @@ function StockForm({
   const productosElegibles = useMemo(
     () => (mode === 'conteo' ? allProducts.filter((p) => ['PICKING_CAJA', 'SUELTO_CAMPO'].includes(normalizarModo(p.modo_manejo))) : allProducts),
     [allProducts, mode]
+  )
+  const opcionesProducto = useMemo(
+    () =>
+      productosElegibles.map((p) => ({
+        value: String(p.id_producto),
+        titulo: p.nombre,
+        detalle: `${p.sku} · ${MODO_INFO[normalizarModo(p.modo_manejo)].label}`
+      })),
+    [productosElegibles]
   )
   const cantidadesDe = (id: string) => {
     const inv = inventory.find((i) => String(i.id_producto) === id)
@@ -242,22 +252,28 @@ function StockForm({
         </header>
 
         <form className="mc-form pf-section" onSubmit={handleSubmit} noValidate>
-          <label>
-            Producto
-            <select className="mp-select" value={productId} onChange={(e) => cambiarProducto(e.target.value)}>
-              {productosElegibles.length === 0 && <option value="">No hay productos por caja ni sueltos en campo</option>}
-              {productosElegibles.map((p) => (
-                <option key={p.id_producto} value={String(p.id_producto)}>
-                  {p.sku}, {p.nombre} ({MODO_INFO[normalizarModo(p.modo_manejo)].label.toLowerCase()})
-                </option>
-              ))}
-            </select>
+          <div className="mc-field">
+            <span className="mc-field-label">Producto</span>
+            {productosElegibles.length === 0 ? (
+              <p className="us-help is-warning">No hay productos por caja ni sueltos en campo.</p>
+            ) : (
+              <BuscadorOpciones
+                opciones={opcionesProducto}
+                value={productId}
+                onChange={cambiarProducto}
+                placeholder="Buscar por nombre o SKU"
+                ariaLabel="Buscar producto"
+                singular="producto"
+                plural="productos"
+                textoCambiar="Cambiar producto"
+              />
+            )}
             {producto && (
               <span className={producto.tiene_regla || modo === 'SERIALIZADO' || esSuelto ? 'us-help' : 'us-help is-warning'}>
                 <strong>{MODO_INFO[modo].label}.</strong> {regla}
               </span>
             )}
-          </label>
+          </div>
 
           {/* Paletizado */}
           {mode === 'ingreso' && modo === 'PALETIZADO' && (

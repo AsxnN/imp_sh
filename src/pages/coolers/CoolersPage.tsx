@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { agenciaService, type Agencia } from '../../services/agenciaService'
 import { coolerService, type Avance, type Envio } from '../../services/coolerService'
 import { hoyLima } from '../../services/despachoConstruccionService'
+import { descargarCoolersExcel } from './coolersExcel'
 import { EnviosSubView } from './EnviosSubView'
 import { TallerSubView } from './TallerSubView'
 
@@ -182,6 +183,19 @@ export function CoolersPage({ onGoToAgencies }: { onGoToAgencies?: () => void })
             onChange={(e) => e.target.value && setRango((r) => ({ ...r, hasta: e.target.value }))}
           />
         </label>
+        <button
+          type="button"
+          className="button secondary"
+          onClick={() => descargarCoolersExcel(avances, envios, rango.desde, rango.hasta)}
+          disabled={cargando || (avances.length === 0 && envios.length === 0)}
+          title={
+            avances.length === 0 && envios.length === 0
+              ? 'No hay registros en estas fechas'
+              : 'Resumen, avance del taller y envíos, una fila por código'
+          }
+        >
+          Descargar Excel
+        </button>
       </div>
 
       {/* Las dos pestañas quedan montadas: cambiar de pestaña no borra lo que se está llenando */}

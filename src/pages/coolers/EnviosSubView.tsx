@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { AgenciaPicker } from '../../components/AgenciaPicker'
 import { claveAgencia, type Agencia } from '../../services/agenciaService'
 import { coolerService, type Envio } from '../../services/coolerService'
 import { hoyLima } from '../../services/despachoConstruccionService'
@@ -23,7 +24,6 @@ const nuevaClave = () =>
 
 export function EnviosSubView({ agencias, envios, loading, busqueda, onRegistrado, onGoToAgencies }: Props) {
   const hoy = hoyLima()
-  const [buscarAgencia, setBuscarAgencia] = useState('')
   const [idAgencia, setIdAgencia] = useState('')
   const [codigos, setCodigos] = useState<string[]>([])
   const [fotos, setFotos] = useState<Foto[]>([])
@@ -39,11 +39,6 @@ export function EnviosSubView({ agencias, envios, loading, busqueda, onRegistrad
   useEffect(() => () => fotos.forEach((f) => URL.revokeObjectURL(f.url)), []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const activas = useMemo(() => agencias.filter((a) => a.activo), [agencias])
-  const qa = claveAgencia(buscarAgencia)
-  const agenciasFiltradas = useMemo(
-    () => activas.filter((a) => !qa || claveAgencia(a.nombre).includes(qa) || claveAgencia(a.direccion ?? '').includes(qa)),
-    [activas, qa]
-  )
   const agencia = activas.find((a) => String(a.id_agencia) === idAgencia) ?? null
 
   const fechaFutura = fecha > hoy
@@ -133,38 +128,7 @@ export function EnviosSubView({ agencias, envios, loading, busqueda, onRegistrad
               <span className="mi-step-num" aria-hidden="true">1</span>
               ¿A qué agencia van?
             </h2>
-            <div className="mv-pick">
-              <input
-                type="search"
-                className="mp-search"
-                placeholder="Buscar por nombre o dirección"
-                aria-label="Buscar agencia"
-                value={buscarAgencia}
-                onChange={(e) => setBuscarAgencia(e.target.value)}
-              />
-              <select
-                className="mp-select mv-pick-select"
-                value={idAgencia}
-                onChange={(e) => setIdAgencia(e.target.value)}
-                aria-label="Agencia de destino"
-                required
-              >
-                <option value="">
-                  {agenciasFiltradas.length === activas.length
-                    ? `Elige una de las ${num(activas.length)} agencias`
-                    : `${num(agenciasFiltradas.length)} ${agenciasFiltradas.length === 1 ? 'agencia coincide' : 'agencias coinciden'}`}
-                </option>
-                {agencia && !agenciasFiltradas.includes(agencia) && (
-                  <option value={String(agencia.id_agencia)}>{agencia.nombre}</option>
-                )}
-                {agenciasFiltradas.map((a) => (
-                  <option key={a.id_agencia} value={String(a.id_agencia)}>
-                    {a.nombre}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {agencia?.direccion && <p className="us-help">Dirección: {agencia.direccion}</p>}
+            <AgenciaPicker agencias={activas} value={idAgencia} onChange={setIdAgencia} />
           </section>
 
           <section className="mi-step" aria-labelledby="clr-e-2">

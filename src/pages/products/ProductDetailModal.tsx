@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useAuth } from '../../auth/AuthProvider'
 import { supabase } from '../../lib/supabase'
 import { EmpaqueJerarquia } from './components/EmpaqueJerarquia'
 import { MODO_INFO, TIPOS_EMPAQUE, capitalizar, formatoNumero, leerRegla, nombreEmpaque, normalizarModo } from './empaque'
@@ -54,6 +55,8 @@ const num = (n: number, d = 0) => n.toLocaleString('es-PE', { maximumFractionDig
 
 export function ProductDetailModal({ product, onClose, onPackagingUpdated, onDeleteProduct }: ProductDetailModalProps) {
   const closeRef = useRef<HTMLButtonElement>(null)
+  const { profile } = useAuth()
+  const isAdmin = Boolean(profile?.roles.includes('ADMINISTRADOR'))
   const onCloseRef = useRef(onClose)
   useEffect(() => {
     onCloseRef.current = onClose
@@ -87,6 +90,12 @@ export function ProductDetailModal({ product, onClose, onPackagingUpdated, onDel
   const [formAncho, setFormAncho] = useState('')
   const [formAlto, setFormAlto] = useState('')
   const [formPeso, setFormPeso] = useState('')
+
+  // Stock mínimo (solo Administrador)
+  const [editingMin, setEditingMin] = useState(false)
+  const [minValue, setMinValue] = useState('')
+  const [savingMin, setSavingMin] = useState(false)
+  const [minError, setMinError] = useState<string | null>(null)
 
   // Unidades serializadas
   const [showAddUnidad, setShowAddUnidad] = useState(false)
@@ -182,6 +191,42 @@ export function ProductDetailModal({ product, onClose, onPackagingUpdated, onDel
   const stockInfo = stock?.id === product.id_producto ? stock.info : undefined
   const loadingStock = stock?.id !== product.id_producto
   const unidadesSeriales = units?.id === product.id_producto ? units.list : []
+
+  const minTexto = minValue.trim()
+  const minValido = /^\d+$/.test(minTexto)
+
+  function abrirMinimo() {
+    setMinValue(stockInfo && stockInfo.minimo > 0 ? String(Math.round(stockInfo.minimo)) : '')
+    setMinError(null)
+    setEditingMin(true)
+  }
+
+  async function guardarMinimo(e: FormEvent) {
+    e.preventDefault()
+    if (!product || !minValido) return
+    setSavingMin(true)
+    setMinError(null)
+    const { data, error } = await supabase.rpc('fijar_stock_minimo', {
+      p_id_producto: product.id_producto,
+      p_minimo: Number(minTexto)
+    })
+    setSavingMin(false)
+    if (error) {
+      setMinError(error.code === '42501' ? 'Solo el Administrador puede cambiar el stock mínimo.' : error.message)
+      return
+    }
+    const r = data as { stock_minimo: number; stock_real: number; estado_semaforo: StockInfo['semaforo'] }
+    setStock({
+      id: product.id_producto,
+      info: {
+        unidades: stockInfo?.unidades ?? Number(r.stock_real),
+        paletas: stockInfo?.paletas ?? 0,
+        minimo: Number(r.stock_minimo),
+        semaforo: r.estado_semaforo
+      }
+    })
+    setEditingMin(false)
+  }
   const loadingUnidades = isSerializado && units?.id !== product.id_producto
   const loadingImage = !!imagePath && image?.path !== imagePath
   const signedImageUrl = image?.path === imagePath ? image.url : null
@@ -339,7 +384,50 @@ export function ProductDetailModal({ product, onClose, onPackagingUpdated, onDel
           )}
           <div>
             <dt>Stock mínimo</dt>
-            <dd>{loadingStock ? '…' : stockInfo && stockInfo.minimo > 0 ? num(stockInfo.minimo) : 'Sin definir'}</dd>
+            {editingMin ? (
+              <dd>
+                <form className="pf-min-form" onSubmit={guardarMinimo}>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    step={1}
+                    aria-label={`Stock mínimo en ${unidadMedida}`}
+                    aria-invalid={minTexto !== '' && !minValido}
+                    value={minValue}
+                    autoFocus
+                    onChange={(e) => setMinValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation()
+                        setEditingMin(false)
+                      }
+                    }}
+                  />
+                  <button type="submit" className="btn-detail" disabled={savingMin || !minValido}>
+                    {savingMin ? 'Guardando…' : 'Guardar'}
+                  </button>
+                  <button type="button" className="btn-detail" disabled={savingMin} onClick={() => setEditingMin(false)}>
+                    Cancelar
+                  </button>
+                </form>
+                {minTexto !== '' && !minValido && <span className="pf-min-hint">Escribe unidades enteras, sin decimales.</span>}
+                {minError && (
+                  <span className="pf-min-hint is-danger" role="alert">
+                    {minError}
+                  </span>
+                )}
+              </dd>
+            ) : (
+              <dd>
+                {loadingStock ? '…' : stockInfo && stockInfo.minimo > 0 ? num(stockInfo.minimo) : 'Sin definir'}
+                {isAdmin && !loadingStock && (
+                  <button type="button" className="link-button pf-min-edit" onClick={abrirMinimo}>
+                    {stockInfo && stockInfo.minimo > 0 ? 'Cambiar' : 'Definir'}
+                  </button>
+                )}
+              </dd>
+            )}
           </div>
           <div>
             <dt>Nivel</dt>

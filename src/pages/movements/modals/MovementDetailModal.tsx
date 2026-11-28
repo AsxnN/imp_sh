@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { CLASE_INFO, TIPO_DETALLE, claseMovimiento, fechaHora } from '../clasificacion'
+import { CLASE_INFO, TIPO_DETALLE, claseMovimiento, fechaHora, lugarMovimiento } from '../clasificacion'
 import type { MovementLog } from '../types'
 
 interface MovementDetailModalProps {
@@ -26,12 +26,7 @@ export function MovementDetailModal({ movement, onClose }: MovementDetailModalPr
   const clase = claseMovimiento(movement)
   const info = CLASE_INFO[clase]
   const cantidad = Number(movement.cantidad_afectada) || 0
-  const almacen =
-    clase === 'SALIDA'
-      ? 'Fuera de la empresa'
-      : clase === 'TRASLADO_SALE'
-        ? `Hacia ${movement.destino?.nombre ?? 'otro almacén'}`
-        : movement.destino?.nombre ?? 'Sin dato'
+  const almacen = lugarMovimiento(movement, clase)
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -81,7 +76,7 @@ export function MovementDetailModal({ movement, onClose }: MovementDetailModalPr
               </dd>
             </div>
             <div>
-              <dt>Almacén</dt>
+              <dt>{clase === 'ENVIO' ? 'Destino' : 'Almacén'}</dt>
               <dd>{almacen}</dd>
             </div>
             <div className="pf-fact-wide">

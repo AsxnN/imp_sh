@@ -23,6 +23,8 @@ export interface MovementLog {
     unidad_medida?: string | null
   } | null
   destino?: { nombre: string } | null
+  /** Sede o área a la que salió (Store, Abastecimiento…), sin stock en el sistema */
+  destino_salida?: { nombre: string } | null
   etiqueta_rfid?: { uid_tag: string } | null
   usuario?: { nombre_completo: string | null } | null
 }
@@ -31,14 +33,17 @@ export interface MovementsSummary {
   totalPaletas: number
   totalTransferencias: number
   totalSalidas: number
+  totalEnvios: number
   totalUnidadesMovidas: number
 }
 
 export type MovementTab = 'operar' | 'paletas' | 'historial'
 
-export type DestinationMode = 'INTERNAL' | 'OUTSIDE'
+/** SEDE: sale a un lugar de la lista de destinos (solo se anota); INTERNAL: a otro almacén del sistema; OUTSIDE: fuera de la empresa */
+export type DestinationMode = 'SEDE' | 'INTERNAL' | 'OUTSIDE'
 
 export type TipoSalida =
+  | 'ENVIO_SEDE'
   | 'VENTA_CLIENTE'
   | 'DISTRIBUCION_EXTERNA'
   | 'MERMA_EXTERNA'

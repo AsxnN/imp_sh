@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { CLASE_INFO, TIPO_DETALLE, claseMovimiento, fechaHora, type ClaseMovimiento } from '../clasificacion'
+import { CLASE_INFO, TIPO_DETALLE, claseMovimiento, fechaHora, lugarMovimiento, type ClaseMovimiento } from '../clasificacion'
 import type { MovementLog } from '../types'
 
 interface MovementHistorySubViewProps {
@@ -7,12 +7,13 @@ interface MovementHistorySubViewProps {
   onInspectMovement: (movement: MovementLog) => void
 }
 
-type Filtro = 'ALL' | 'INGRESO' | 'TRASLADO' | 'SALIDA' | 'AJUSTE'
+type Filtro = 'ALL' | 'INGRESO' | 'TRASLADO' | 'ENVIO' | 'SALIDA' | 'AJUSTE'
 
 const FILTROS: { id: Filtro; label: string; clases: ClaseMovimiento[] }[] = [
   { id: 'ALL', label: 'Todos', clases: [] },
   { id: 'INGRESO', label: 'Ingresos', clases: ['INGRESO'] },
   { id: 'TRASLADO', label: 'Traslados', clases: ['TRASLADO_SALE', 'TRASLADO_ENTRA'] },
+  { id: 'ENVIO', label: 'Envíos a sedes', clases: ['ENVIO'] },
   { id: 'SALIDA', label: 'Salidas', clases: ['SALIDA'] },
   { id: 'AJUSTE', label: 'Ajustes', clases: ['AJUSTE'] }
 ]
@@ -26,7 +27,7 @@ export function MovementHistorySubView({ movements, onInspectMovement }: Movemen
   const conClase = useMemo(() => movements.map((m) => ({ m, clase: claseMovimiento(m) })), [movements])
 
   const counts = useMemo(() => {
-    const c: Record<Filtro, number> = { ALL: conClase.length, INGRESO: 0, TRASLADO: 0, SALIDA: 0, AJUSTE: 0 }
+    const c: Record<Filtro, number> = { ALL: conClase.length, INGRESO: 0, TRASLADO: 0, ENVIO: 0, SALIDA: 0, AJUSTE: 0 }
     for (const { clase } of conClase) {
       const f = FILTROS.find((x) => x.clases.includes(clase))
       if (f) c[f.id] += 1
@@ -45,7 +46,8 @@ export function MovementHistorySubView({ movements, onInspectMovement }: Movemen
           m.producto?.nombre?.toLowerCase().includes(q) ||
           m.etiqueta_rfid?.uid_tag?.toLowerCase().includes(q) ||
           m.motivo?.toLowerCase().includes(q) ||
-          m.destino?.nombre?.toLowerCase().includes(q))
+          m.destino?.nombre?.toLowerCase().includes(q) ||
+          m.destino_salida?.nombre?.toLowerCase().includes(q))
     )
   }, [conClase, filtro, search])
 
@@ -66,7 +68,7 @@ export function MovementHistorySubView({ movements, onInspectMovement }: Movemen
         <input
           type="search"
           className="mp-search"
-          placeholder="Buscar por SKU, producto, tag, almacén o motivo"
+          placeholder="Buscar por SKU, producto, tag, almacén, destino o motivo"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           aria-label="Buscar movimiento"
@@ -111,7 +113,7 @@ export function MovementHistorySubView({ movements, onInspectMovement }: Movemen
                   <th scope="col" className="num-col">
                     Unidades
                   </th>
-                  <th scope="col">Almacén</th>
+                  <th scope="col">Almacén o destino</th>
                   <th scope="col">
                     <span className="visually-hidden">Acciones</span>
                   </th>
@@ -141,11 +143,7 @@ export function MovementHistorySubView({ movements, onInspectMovement }: Movemen
                         </span>
                       </td>
                       <td>
-                        {clase === 'SALIDA'
-                          ? 'Fuera de la empresa'
-                          : clase === 'TRASLADO_SALE'
-                            ? `Hacia ${m.destino?.nombre ?? 'otro almacén'}`
-                            : m.destino?.nombre ?? 'Sin dato'}
+                        {lugarMovimiento(m, clase)}
                       </td>
                       <td className="inv-actions">
                         <button type="button" className="btn-detail" onClick={() => onInspectMovement(m)}>

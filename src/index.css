@@ -3415,6 +3415,19 @@ input[aria-invalid='true'] {
   color: var(--color-text-secondary);
 }
 
+/* Campo con buscador (no es un <label> porque contiene una lista) */
+.mc-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.mc-field-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
 /* Formulario lateral */
 .mc-form-panel {
   position: sticky;
@@ -4053,6 +4066,54 @@ input[aria-invalid='true'] {
   font-weight: 600;
   color: var(--color-text-primary);
   font-variant-numeric: tabular-nums;
+}
+
+/* Stock mínimo editable (Administrador) */
+.pf-min-edit {
+  margin-left: 8px;
+  font-family: var(--font-body);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.pf-min-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pf-min-form input {
+  width: 96px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  font-family: var(--font-body);
+  font-size: 15px;
+}
+
+.pf-min-form input:focus {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 0;
+  border-color: var(--color-brand);
+}
+
+.pf-min-form input[aria-invalid='true'] {
+  border-color: var(--color-danger);
+}
+
+.pf-min-hint {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--color-text-secondary);
+}
+
+.pf-min-hint.is-danger {
+  color: var(--color-danger);
 }
 
 .pf-level {
@@ -5270,6 +5331,78 @@ input[aria-invalid='true'] {
 .mv-pick-select {
   width: 100%;
   height: 36px;
+}
+
+/* Buscador con lista (agencias, productos): nombre y, debajo, el detalle */
+.op-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.op-picker .op-search {
+  max-width: none;
+  width: 100%;
+}
+
+.op-count {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.op-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-surface);
+}
+
+.op-item {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-border);
+  cursor: pointer;
+}
+
+.op-item:last-child {
+  border-bottom: none;
+}
+
+.op-item.is-active {
+  background: var(--color-brand-soft);
+}
+
+.op-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.op-name {
+  color: var(--color-text-primary);
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.op-detail {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.op-picked {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-brand);
+  border-radius: 4px;
+  background: var(--color-brand-soft);
 }
 
 .mv-pallet {
@@ -7935,4 +8068,71 @@ input[aria-invalid='true'] {
   .kpi-strip.is-5 {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
+}
+
+/* Movimientos: envío a sede o área (destinos de salida) */
+@media (max-width: 760px) {
+  .mv-modes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.mv-destinos-hint {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--color-text-secondary);
+}
+
+/* Inventario › Configuración: destinos de salida */
+.ds-panel {
+  margin-top: 24px;
+}
+
+.ds-add {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+  max-width: 520px;
+}
+
+.ds-add input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  font: inherit;
+}
+
+.ds-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.ds-row:last-child {
+  border-bottom: 0;
+}
+
+.ds-row.is-inactive .mc-row-name {
+  color: var(--color-text-secondary);
+}
+
+.ds-row .mc-row-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.ds-row input {
+  width: 100%;
+  max-width: 320px;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--color-brand);
+  border-radius: 4px;
+  font: inherit;
 }

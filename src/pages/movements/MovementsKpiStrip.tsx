@@ -19,9 +19,12 @@ export function MovementsKpiStrip({ summary, activeWarehouseName, sampleSize }: 
         <dd className="kpi-context">Activas en {activeWarehouseName ?? 'este almacén'}</dd>
       </div>
       <div className="kpi">
-        <dt className="kpi-label">Traslados</dt>
-        <dd className="kpi-value">{num(summary.totalTransferencias)}</dd>
-        <dd className="kpi-context">{muestra}, de todos los almacenes</dd>
+        <dt className="kpi-label">Envíos a sedes</dt>
+        <dd className="kpi-value">{num(summary.totalEnvios)}</dd>
+        <dd className="kpi-context">
+          {muestra}
+          {summary.totalTransferencias > 0 ? `, más ${num(summary.totalTransferencias)} traslados entre almacenes` : ''}
+        </dd>
       </div>
       <div className="kpi">
         <dt className="kpi-label">Salidas de la empresa</dt>
@@ -31,7 +34,7 @@ export function MovementsKpiStrip({ summary, activeWarehouseName, sampleSize }: 
       <div className="kpi">
         <dt className="kpi-label">Unidades que salieron</dt>
         <dd className="kpi-value">{num(summary.totalUnidadesMovidas)}</dd>
-        <dd className="kpi-context">En esas salidas de la empresa</dd>
+        <dd className="kpi-context">Entre envíos a sedes y salidas de la empresa</dd>
       </div>
     </dl>
   )

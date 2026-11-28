@@ -17,6 +17,7 @@ import { StockEntryAdjustModal, type StockModalMode } from './modals/StockEntryA
 import { WarehouseCrudModal } from './modals/WarehouseCrudModal'
 import { StockPalletsSubView } from './subviews/StockPalletsSubView'
 import { WarehouseAdminSubView } from './subviews/WarehouseAdminSubView'
+import { DestinosSalidaPanel } from './subviews/DestinosSalidaPanel'
 import { mapProductToOption, type InventoryItem, type ProductOption, type SystemAlert, type Warehouse } from './types'
 
 type Tab = 'stock' | 'ubicaciones' | 'config'
@@ -25,9 +26,11 @@ type Props = {
   onBack: () => void
   /** Historial (Kardex) y salidas viven en el módulo 03 */
   onGoToMovements?: () => void
+  /** Pestaña con que abre (Configuración al llegar desde Movimientos) */
+  initialTab?: Tab
 }
 
-export function InventoryPage({ onGoToMovements }: Props) {
+export function InventoryPage({ onGoToMovements, initialTab }: Props) {
   const { profile } = useAuth()
   const isAdmin = Boolean(profile?.roles.includes('ADMINISTRADOR'))
   const canOperate = Boolean(profile?.roles.some((r) => r === 'ADMINISTRADOR' || r === 'OPERARIO'))
@@ -45,7 +48,7 @@ export function InventoryPage({ onGoToMovements }: Props) {
   const [loadingStock, setLoadingStock] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
-  const [currentTab, setCurrentTab] = useState<Tab>('stock')
+  const [currentTab, setCurrentTab] = useState<Tab>(initialTab ?? 'stock')
 
   const [stockModal, setStockModal] = useState<{ open: boolean; mode: StockModalMode; productId?: string }>({
     open: false,
@@ -505,6 +508,19 @@ export function InventoryPage({ onGoToMovements }: Props) {
           }}
           onToggleWarehouseActive={(wh) => void handleToggleWarehouseActive(wh)}
           onDeleteWarehouse={(wh) => void handleDeleteWarehouse(wh)}
+        />
+      )}
+
+      {currentTab === 'config' && isAdmin && (
+        <DestinosSalidaPanel
+          onError={(m) => {
+            setSuccessMsg(null)
+            setError(m)
+          }}
+          onNotice={(m) => {
+            setError(null)
+            setSuccessMsg(m)
+          }}
         />
       )}
 

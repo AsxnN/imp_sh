@@ -274,8 +274,11 @@ export default function App() {
   const [section, setSection] = useState<Section>('dashboard')
   // Pestaña con que abre Maestros cuando se llega desde otro módulo (p. ej. Agencias desde Despachos)
   const [productsTab, setProductsTab] = useState<'productos' | 'agencias'>('productos')
+  // Pestaña con que abre Inventario (Configuración, para los destinos de salida desde Movimientos)
+  const [inventoryTab, setInventoryTab] = useState<'stock' | 'config'>('stock')
   useEffect(() => {
     if (section !== 'productos') setProductsTab('productos')
+    if (section !== 'inventario') setInventoryTab('stock')
   }, [section])
   const [targetContainerForReception, setTargetContainerForReception] = useState<number | null>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
@@ -431,9 +434,20 @@ export default function App() {
           {section === 'productos' ? (
             <ProductsPage key={productsTab} initialTab={productsTab} onBack={() => setSection('dashboard')} />
           ) : section === 'inventario' ? (
-            <InventoryPage onBack={() => setSection('dashboard')} onGoToMovements={() => setSection('movimientos')} />
+            <InventoryPage
+              key={inventoryTab}
+              initialTab={inventoryTab}
+              onBack={() => setSection('dashboard')}
+              onGoToMovements={() => setSection('movimientos')}
+            />
           ) : section === 'movimientos' ? (
-            <MovementsPage onBack={() => setSection('dashboard')} />
+            <MovementsPage
+              onBack={() => setSection('dashboard')}
+              onGoToDestinations={() => {
+                setInventoryTab('config')
+                setSection('inventario')
+              }}
+            />
           ) : section === 'despachos' ? (
             <DespachosConstruccionPage
               onGoToAgencies={() => {

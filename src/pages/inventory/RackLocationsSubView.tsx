@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo } from 'react'
+import { BuscadorOpciones } from '../../components/BuscadorOpciones'
 import { locationService } from '../../services/locationService'
 import type { LocationType, PalletRecord, RackCell, WarehouseLane } from '../../types/locations'
 import { capitalizar } from '../products/empaque'
@@ -1111,26 +1112,29 @@ export function RackLocationsSubView({ warehouseId, warehouseName, products }: P
 
               {/* Atajos para cuando no hay lector: filtrar por producto y tocar una paleta llena el tag */}
               {assignProductOptions.length > 0 && (
-                <label>
-                  Producto
-                  <select
-                    className="mp-select"
+                <div className="mc-field">
+                  <span className="mc-field-label">Producto</span>
+                  <BuscadorOpciones
+                    opciones={assignProductOptions.map((o) => ({
+                      value: o.id,
+                      titulo: o.nombre,
+                      detalle: `${o.sku ? `${o.sku} · ` : ''}${o.count} ${o.count === 1 ? 'paleta' : 'paletas'} para ubicar`
+                    }))}
                     value={assignProduct}
-                    onChange={(e) => {
-                      setAssignProduct(e.target.value)
+                    onChange={(v) => {
+                      setAssignProduct(v)
                       setAssignError(null)
                     }}
-                  >
-                    <option value="">Todos los productos ({assignProductOptions.reduce((t, o) => t + o.count, 0)} paletas)</option>
-                    {assignProductOptions.map((o) => (
-                      <option key={o.id} value={o.id}>
-                        {o.nombre}
-                        {o.sku ? `, ${o.sku}` : ''} ({o.count} {o.count === 1 ? 'paleta' : 'paletas'})
-                      </option>
-                    ))}
-                  </select>
-                  <span className="mc-field-hint">Elige un producto para ver solo sus paletas y tocar la que vas a ubicar.</span>
-                </label>
+                    placeholder="Buscar producto por nombre o SKU"
+                    ariaLabel="Buscar producto"
+                    singular="producto"
+                    plural="productos"
+                    textoCambiar="Ver todos"
+                  />
+                  <span className="mc-field-hint">
+                    Escribe y elige un producto para ver solo sus paletas y tocar la que vas a ubicar.
+                  </span>
+                </div>
               )}
 
               {assignGroupsVisibles.map((g) => (

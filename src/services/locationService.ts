@@ -1338,9 +1338,12 @@ export const locationService = {
     destinatario?: string
     documento?: string
     motivo: string
+    /** Lugar de la lista destino_salida (Store, Abastecimiento…); solo se anota */
+    destinoSalida?: { id: number; nombre: string }
   }): Promise<{ ok: boolean; mensaje: string }> {
     const cleanTag = payload.uidTag.trim().toUpperCase()
-    const fullReason = `Salida externa [${payload.tipoSalida}]: ${payload.documento ? `Doc: ${payload.documento}. ` : ''}${payload.destinatario ? `Destino: ${payload.destinatario}. ` : ''}${payload.motivo.trim()}`
+    const idDestino = payload.destinoSalida?.id ?? null
+    const fullReason = `Salida externa [${payload.tipoSalida}]: ${payload.destinoSalida ? `Enviado a ${payload.destinoSalida.nombre}. ` : ''}${payload.documento ? `Doc: ${payload.documento}. ` : ''}${payload.destinatario ? `Destino: ${payload.destinatario}. ` : ''}${payload.motivo.trim()}`
 
     // 0. Detectar si es un retiro parcial (picking de unidades/despiece) o retiro de toda la paleta
     let currentTagQty = payload.units
@@ -1398,6 +1401,7 @@ export const locationService = {
           tipo: 'RETIRO_PARCIAL',
           cantidad_afectada: payload.units,
           destino_almacen: null,
+          id_destino_salida: idDestino,
           motivo: `${fullReason} (Retiro parcial / picking de ${payload.units} unid.)`
         })
       } catch {}
@@ -1418,7 +1422,9 @@ export const locationService = {
 
       return {
         ok: true,
-        mensaje: `Retiro parcial exitoso: Se despacharon ${payload.units.toLocaleString()} unidades de la etiqueta [${cleanTag}]. La carga permanece activa con ${remainingUnits.toLocaleString()} unidades restantes (Pucho/Abierto).`
+        mensaje: payload.destinoSalida
+          ? `Se enviaron ${payload.units.toLocaleString('es-PE')} unidades de ${cleanTag} a ${payload.destinoSalida.nombre}. La paleta sigue activa como pucho con ${remainingUnits.toLocaleString('es-PE')} unidades.`
+          : `Retiro parcial exitoso: Se despacharon ${payload.units.toLocaleString()} unidades de la etiqueta [${cleanTag}]. La carga permanece activa con ${remainingUnits.toLocaleString()} unidades restantes (Pucho/Abierto).`
       }
     }
 
@@ -1427,13 +1433,16 @@ export const locationService = {
     try {
       const { data, error: rpcErr } = await supabase.rpc('dar_baja_etiqueta_rfid', {
         p_uid_tag: cleanTag,
-        p_motivo: fullReason
+        p_motivo: fullReason,
+        ...(idDestino ? { p_id_destino_salida: idDestino } : {})
       })
       if (!rpcErr && data && data.ok) {
         this.saveLocalPalletDecommission(payload.palletId, payload.warehouseId, cleanTag)
         return {
           ok: true,
-          mensaje: `Paleta [${cleanTag}] despachada fuera de la empresa exitosamente (${payload.units.toLocaleString()} unid.). Código liberado.`
+          mensaje: payload.destinoSalida
+          ? `Paleta ${cleanTag} enviada a ${payload.destinoSalida.nombre} (${payload.units.toLocaleString('es-PE')} unidades). El tag quedó libre.`
+          : `Paleta [${cleanTag}] despachada fuera de la empresa exitosamente (${payload.units.toLocaleString()} unid.). Código liberado.`
         }
       }
       if (rpcErr) {
@@ -1476,6 +1485,7 @@ export const locationService = {
         tipo: 'DESPACHO_COMPLETO',
         cantidad_afectada: payload.units,
         destino_almacen: null,
+        id_destino_salida: idDestino,
         motivo: fullReason
       })
 
@@ -1496,7 +1506,9 @@ export const locationService = {
 
       return {
         ok: true,
-        mensaje: `Paleta [${cleanTag}] despachada fuera de la empresa exitosamente (${payload.units.toLocaleString()} unid.). Código liberado.`
+        mensaje: payload.destinoSalida
+          ? `Paleta ${cleanTag} enviada a ${payload.destinoSalida.nombre} (${payload.units.toLocaleString('es-PE')} unidades). El tag quedó libre.`
+          : `Paleta [${cleanTag}] despachada fuera de la empresa exitosamente (${payload.units.toLocaleString()} unid.). Código liberado.`
       }
     } catch (err: any) {
       throw new Error(`Error despachando paleta fuera de la empresa: ${err.message}`)
