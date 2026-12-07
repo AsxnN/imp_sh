@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useAuth } from '../../../auth/AuthProvider'
 import type {
   OrderPackingPlan,
   PackingMode,
@@ -13,6 +14,8 @@ interface PackingListSubViewProps {
   plan: OrderPackingPlan
   onBack: () => void
   onOpenReceptions?: () => void
+  /** Se llama cuando el plan cambia (por ejemplo, al completar el empaque de un producto). */
+  onPlanChange?: (plan: OrderPackingPlan) => void
 }
 
 type Pestana = 'productos' | 'codigos' | 'contingencia'
@@ -21,7 +24,8 @@ type FiltroTipo = 'TODOS' | 'COMPLETO' | 'PUCHO'
 const MODO_LABEL: Record<PackingMode, string> = {
   PALETIZADO: 'Paletizado',
   PICKING_CAJA: 'Por caja',
-  SERIALIZADO: 'Serializado'
+  SERIALIZADO: 'Serializado',
+  SUELTO_CAMPO: 'Suelto en campo'
 }
 
 const CONTENEDOR_LABEL: Record<string, string> = {
@@ -39,6 +43,14 @@ const EMPAQUE_PLURAL: Record<string, [string, string]> = {
 }
 
 const fmt = (n: number) => n.toLocaleString('es-PE')
+
+/** "4,000 varillas", "1 bolsa": la unidad de medida en minúsculas y en plural si toca. */
+function enUnidad(n: number, um?: string) {
+  const u = (um || 'unidad').toLowerCase()
+  if (n === 1) return `1 ${u}`
+  const plural = /[aeiou]$/.test(u) ? `${u}s` : /[lnrd]$/.test(u) ? `${u}es` : u
+  return `${fmt(n)} ${plural}`
+}
 const modoDe = (p: ProductPackingSummary): PackingMode => p.modo ?? 'PALETIZADO'
 const empaque = (p: ProductPackingSummary, n: number) => {
   const [s, pl] = EMPAQUE_PLURAL[(p.tipo_empaque || 'CAJA').toUpperCase()] ?? EMPAQUE_PLURAL.CAJA
@@ -65,7 +77,8 @@ function rangosDeCodigos(tags: string[]): string[] {
 function desglose(p: ProductPackingSummary): string {
   const modo = modoDe(p)
   if (modo === 'SERIALIZADO') return `${fmt(p.cantidad_pedida)} ${p.cantidad_pedida === 1 ? 'equipo' : 'equipos'} con número de serie`
-  if (p.sin_regla) return 'Falta la regla de empaque'
+  if (modo === 'SUELTO_CAMPO') return `${enUnidad(p.cantidad_pedida, p.unidad_medida)} sueltas, se cuentan al llegar`
+  if (p.sin_regla) return modo === 'PICKING_CAJA' ? 'Empaque por definir' : 'Paletizado por definir'
   if (modo === 'PICKING_CAJA') {
     const completas = p.unidades_pucho > 0 ? p.cajas_totales - 1 : p.cajas_totales
     return p.unidades_pucho > 0
@@ -78,7 +91,109 @@ function desglose(p: ProductPackingSummary): string {
   return partes.join(' + ') || '—'
 }
 
-export function PackingListSubView({ plan, onBack, onOpenReceptions }: PackingListSubViewProps) {
+const enteroPositivo = (v: string) => /^\d+$/.test(v.trim()) && Number(v) > 0
+
+/**
+ * Empaque visto en la mercadería, antes de descargar. Se guarda en el producto y genera sus códigos de paleta.
+ */
+function EmpaqueVistoForm({
+  producto,
+  plan,
+  onListo
+}: {
+  producto: ProductPackingSummary
+  plan: OrderPackingPlan
+  onListo: (plan: OrderPackingPlan) => void
+}) {
+  const paletizado = modoDe(producto) === 'PALETIZADO'
+  const [unidades, setUnidades] = useState('')
+  const [porCama, setPorCama] = useState('')
+  const [camas, setCamas] = useState('')
+  const [guardando, setGuardando] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const completo = enteroPositivo(unidades) && (!paletizado || (enteroPositivo(porCama) && enteroPositivo(camas)))
+  const cajaN = (n: number) => empaque(producto, n)
+
+  let vistaPrevia: string | null = null
+  if (completo) {
+    const uc = Number(unidades)
+    const cajas = Math.ceil(producto.cantidad_pedida / uc)
+    if (paletizado) {
+      const cp = Number(porCama) * Number(camas)
+      const porPaleta = uc * cp
+      const completas = Math.floor(producto.cantidad_pedida / porPaleta)
+      const resto = producto.cantidad_pedida % porPaleta
+      const cajasPucho = resto > 0 ? Math.ceil(resto / uc) : 0
+      const partes = [`${fmt(completas)} ${completas === 1 ? 'paleta completa' : 'paletas completas'} de ${fmt(cp)} ${cajaN(cp)}`]
+      if (cajasPucho > 0) partes.push(`1 pucho de ${fmt(cajasPucho)} ${cajaN(cajasPucho)}`)
+      const codigos = completas + (cajasPucho > 0 ? 1 : 0)
+      vistaPrevia = `${fmt(producto.cantidad_pedida)} u ÷ ${fmt(uc)} por ${cajaN(1)} = ${fmt(cajas)} ${cajaN(cajas)} → ${partes.join(' y ')}. Se reservan ${fmt(codigos)} ${codigos === 1 ? 'código' : 'códigos'}.`
+    } else {
+      vistaPrevia = `${fmt(producto.cantidad_pedida)} u ÷ ${fmt(uc)} por ${cajaN(1)} = ${fmt(cajas)} ${cajaN(cajas)}. No lleva códigos de paleta.`
+    }
+  }
+
+  async function guardar(e: FormEvent) {
+    e.preventDefault()
+    if (!completo) return
+    setGuardando(true)
+    setError(null)
+    try {
+      const nuevo = await packingListService.completarEmpaqueProducto(plan, producto.id_producto, {
+        unidades_por_caja: Number(unidades),
+        cajas_por_camada: paletizado ? Number(porCama) : undefined,
+        numero_camadas: paletizado ? Number(camas) : undefined
+      })
+      onListo(nuevo)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo guardar el empaque.')
+      setGuardando(false)
+    }
+  }
+
+  const campo = (etiqueta: string, valor: string, cambiar: (v: string) => void) => (
+    <label className="pk-emp-field">
+      <span>{etiqueta}</span>
+      <input
+        type="number"
+        inputMode="numeric"
+        min={1}
+        step={1}
+        value={valor}
+        aria-invalid={valor !== '' && !enteroPositivo(valor)}
+        onChange={(ev) => cambiar(ev.target.value)}
+        disabled={guardando}
+      />
+    </label>
+  )
+
+  return (
+    <form className="pk-emp-form" onSubmit={guardar} aria-label={`Empaque de ${producto.nombre}`}>
+      <div className="pk-emp-fields">
+        {campo(`Unidades por ${cajaN(1)}`, unidades, setUnidades)}
+        {paletizado && campo(`${cajaN(2).replace(/^./, (c) => c.toUpperCase())} por cama`, porCama, setPorCama)}
+        {paletizado && campo('Camas por paleta', camas, setCamas)}
+        <button type="submit" className="button" disabled={!completo || guardando}>
+          {guardando ? 'Guardando…' : paletizado ? 'Guardar y generar códigos' : 'Guardar empaque'}
+        </button>
+      </div>
+      <p className="pk-emp-hint">
+        {vistaPrevia ?? 'Escribe números enteros, tal como los ves en la mercadería.'} Se guarda en el producto: la próxima
+        orden ya lo trae calculado.
+      </p>
+      {error && (
+        <p className="pk-emp-hint is-danger" role="alert">
+          {error}
+        </p>
+      )}
+    </form>
+  )
+}
+
+export function PackingListSubView({ plan, onBack, onOpenReceptions, onPlanChange }: PackingListSubViewProps) {
+  const { profile } = useAuth()
+  const puedeEditarEmpaque = Boolean(profile?.roles.some((r) => r === 'ADMINISTRADOR' || r === 'COMPRADOR'))
   const [pestana, setPestana] = useState<Pestana>('productos')
   const [busqueda, setBusqueda] = useState('')
   const [filtroTipo, setFiltroTipo] = useState<FiltroTipo>('TODOS')
@@ -107,6 +222,8 @@ export function PackingListSubView({ plan, onBack, onOpenReceptions }: PackingLi
   const totalSeries = plan.total_series ?? plan.productos.filter((p) => modoDe(p) === 'SERIALIZADO').reduce((a, p) => a + p.cantidad_pedida, 0)
   const totalCajasSueltas =
     plan.total_cajas_sueltas ?? plan.productos.filter((p) => modoDe(p) === 'PICKING_CAJA').reduce((a, p) => a + p.cajas_totales, 0)
+  const totalSueltos =
+    plan.total_sueltos ?? plan.productos.filter((p) => modoDe(p) === 'SUELTO_CAMPO').reduce((a, p) => a + p.cantidad_pedida, 0)
   const totalCodigos = plan.etiquetas_bultos.length + plan.etiquetas_reserva.length
 
   const codigosFiltrados = useMemo(() => {
@@ -207,11 +324,15 @@ export function PackingListSubView({ plan, onBack, onOpenReceptions }: PackingLi
           <dt className="kpi-label">Sin paletizar</dt>
           <dd className="kpi-value">{fmt(totalCajasSueltas)}</dd>
           <dd className="kpi-context">
-            {totalCajasSueltas === 0 && totalSeries === 0
+            {totalCajasSueltas === 0 && totalSeries === 0 && totalSueltos === 0
               ? 'Todo llega en paletas'
-              : `${totalCajasSueltas === 1 ? 'Caja que se cuenta' : 'Cajas que se cuentan'}${
-                  totalSeries > 0 ? ` y ${fmt(totalSeries)} ${totalSeries === 1 ? 'equipo' : 'equipos'} con serie` : ''
-                }`}
+              : [
+                  totalCajasSueltas > 0 ? `${totalCajasSueltas === 1 ? 'Caja que se cuenta' : 'Cajas que se cuentan'}` : null,
+                  totalSeries > 0 ? `${fmt(totalSeries)} ${totalSeries === 1 ? 'equipo' : 'equipos'} con serie` : null,
+                  totalSueltos > 0 ? `${fmt(totalSueltos)} u sueltas sin caja` : null
+                ]
+                  .filter(Boolean)
+                  .join(', ')}
           </dd>
         </div>
         <div className="kpi">
@@ -235,13 +356,27 @@ export function PackingListSubView({ plan, onBack, onOpenReceptions }: PackingLi
             </span>
           </div>
           <ul className="pk-attn-list">
-            {sinRegla.map((p) => (
-              <li key={`regla-${p.id_producto}-${p.nombre}`} className="mi-alert is-danger">
-                <strong>Falta la regla de empaque de {p.nombre}.</strong> No tiene{' '}
-                {modoDe(p) === 'PICKING_CAJA' ? 'unidades por caja' : 'unidades por empaque ni empaques por paleta'}, así
-                que no recibió códigos de paleta. Complétala en Maestros y empaque.
-              </li>
-            ))}
+            {sinRegla.map((p) => {
+              const editable = puedeEditarEmpaque && p.id_producto > 0 && Boolean(onPlanChange)
+              return (
+                <li key={`regla-${p.id_producto}-${p.nombre}`} className="mi-alert is-danger">
+                  <strong>Falta el empaque de {p.nombre}</strong> ({fmt(p.cantidad_pedida)} u).{' '}
+                  {modoDe(p) === 'PICKING_CAJA'
+                    ? 'Mira una caja y anota cuántas unidades trae.'
+                    : 'Mira la mercadería: cuántas unidades trae cada caja y cómo va armada la paleta. Con eso se reservan sus códigos.'}
+                  {editable ? (
+                    <EmpaqueVistoForm producto={p} plan={plan} onListo={(nuevo) => onPlanChange?.(nuevo)} />
+                  ) : (
+                    <>
+                      {' '}
+                      {p.id_producto > 0
+                        ? 'Pide al Administrador o al Comprador que lo registre aquí o en Maestros y empaque.'
+                        : 'El producto no está vinculado al catálogo: créalo en Maestros y empaque.'}
+                    </>
+                  )}
+                </li>
+              )
+            })}
             {consolidaciones.map((c, i) => (
               <li key={`pucho-${c.id_producto}-${i}`} className="mi-alert is-warning">
                 <strong>
@@ -313,6 +448,8 @@ export function PackingListSubView({ plan, onBack, onOpenReceptions }: PackingLi
                       <td className="pk-muted">
                         {modo === 'SERIALIZADO'
                           ? '1 unidad, 1 serie'
+                          : modo === 'SUELTO_CAMPO'
+                            ? `Sin caja, por ${(p.unidad_medida || 'unidad').toLowerCase()}`
                           : p.sin_regla && !p.unidades_por_caja
                             ? 'Sin regla'
                             : modo === 'PICKING_CAJA'

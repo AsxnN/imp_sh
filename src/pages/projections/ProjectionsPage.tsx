@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../../lib/supabase'
 import { projectionService } from '../../services/projectionService'
+import { buscarStock } from '../../services/stockLookup'
 import {
   projectionFormulaEngine,
   type FormulaEvaluationContext
@@ -29,16 +30,20 @@ import type {
   CustomProjectionColumn,
   ProjectionItem,
   ProjectionOrder,
+  OrderColumnsConfig,
   ProjectionTemplate,
   TemplateParamsForm
 } from '../../types/projections'
+import { configDePlantilla } from '../../types/projections'
 
 interface ProjectionsPageProps {
   onBack: () => void
   onOpenReceptions?: () => void
+  /** Va a la vista de plantillas de proyección. */
+  onOpenTemplates?: () => void
 }
 
-export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPageProps) {
+export function ProjectionsPage({ onBack, onOpenReceptions, onOpenTemplates }: ProjectionsPageProps) {
   // 0. Modo de Vista: Listado vs Matriz vs Resumen de Aprobación vs Packing List
   const [viewMode, setViewMode] = useState<'list' | 'matrix' | 'approval_summary' | 'packing_list'>('list')
   const [orders, setOrders] = useState<ProjectionOrder[]>([])
@@ -56,6 +61,17 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
   const [selectedTemplateId, setSelectedTemplateId] = useState<number>(1)
   const [items, setItems] = useState<ProjectionItem[]>([])
   const [liveStockMap, setLiveStockMap] = useState<Map<string, number>>(new Map())
+  /** Columnas y fórmulas de la orden abierta (copiadas de su plantilla al crearla). */
+  const [orderConfig, setOrderConfig] = useState<OrderColumnsConfig | null>(null)
+  // Categoría de cada producto (para fórmulas con CATEGORIA, como en la plantilla de Store)
+  const [categorias, setCategorias] = useState<Map<number, string>>(new Map())
+  useEffect(() => {
+    let vivo = true
+    void projectionService.getCategoriasPorProducto().then((m) => vivo && setCategorias(m))
+    return () => {
+      vivo = false
+    }
+  }, [])
   const [loading, setLoading] = useState(true)
   const [syncingStock, setSyncingStock] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -147,8 +163,10 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
   // El rango del promedio (inicio, fin, ignorar ceros) es de la ORDEN, no de la plantilla:
   // se inyecta aquí para que el motor de fórmulas use siempre los meses elegidos en esta orden.
   const activeTemplate = useMemo(() => {
-    const tpl = templates.find((t) => t.id_plantilla === selectedTemplateId) || templates[0]
-    if (!tpl) return tpl
+    const base = templates.find((t) => t.id_plantilla === selectedTemplateId) || templates[0]
+    if (!base) return base
+    // Las fórmulas y columnas son de la ORDEN: la plantilla solo dio el punto de partida
+    const tpl: ProjectionTemplate = orderConfig ? { ...base, ...orderConfig } : base
     const meses = tpl.columnas_meses || []
     return {
       ...tpl,
@@ -156,7 +174,7 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
       mes_fin_promedio: endMonth && meses.includes(endMonth) ? endMonth : meses[meses.length - 1] ?? null,
       ignorar_meses_cero: ignoreZeroMonths
     }
-  }, [templates, selectedTemplateId, startMonth, endMonth, ignoreZeroMonths])
+  }, [templates, selectedTemplateId, orderConfig, startMonth, endMonth, ignoreZeroMonths])
 
   // Meses activos participantes en el promedio
   const activeMonthsInAverage = useMemo(() => {
@@ -252,7 +270,8 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
       startMonth: snapshot?.startMonth || "",
       endMonth: snapshot?.endMonth || "",
       ignoreZeroMonths: snapshot?.ignoreZeroMonths !== false,
-      items: snapshot?.items || []
+      items: snapshot?.items || [],
+      config: snapshot?.config ?? null
     })
     setSaveState({ status: "idle" })
 
@@ -271,10 +290,13 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
 
     const activeTpl = templates.find((t) => t.id_plantilla === tplId) || templates[0]
     if (activeTpl) {
-      setFormLeadTime(Number(activeTpl.lead_time_meses))
-      setFormSeguridadPct(Number(activeTpl.seguridad_pct) * 100)
-      setFormFactorCompra(Number(activeTpl.factor_compra))
-      setFormDiasMes(Number(activeTpl.dias_por_mes) || 30)
+      // Órdenes antiguas sin copia propia: toman las columnas actuales de su plantilla y el autoguardado las fija en la orden
+      const cfg: OrderColumnsConfig = snapshot?.config ?? configDePlantilla(activeTpl)
+      setOrderConfig(cfg)
+      setFormLeadTime(Number(cfg.lead_time_meses))
+      setFormSeguridadPct(Number(cfg.seguridad_pct) * 100)
+      setFormFactorCompra(Number(cfg.factor_compra))
+      setFormDiasMes(Number(cfg.dias_por_mes) || 30)
 
       if (snapshot?.columnas_meses !== undefined && Array.isArray(snapshot.columnas_meses)) {
         const orderMonths = snapshot.columnas_meses || []
@@ -320,6 +342,17 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
     }
     const cleanItems: ProjectionItem[] = []
 
+    // Los códigos de paleta usan el prefijo del almacén de la plantilla (Importaciones, Store…)
+    let warehousePrefix: string | undefined
+    if (activeTpl.id_almacen) {
+      const { data: alm } = await supabase
+        .from('almacen')
+        .select('prefijo_rfid')
+        .eq('id_almacen', activeTpl.id_almacen)
+        .maybeSingle()
+      warehousePrefix = (alm as { prefijo_rfid?: string | null } | null)?.prefijo_rfid || undefined
+    }
+
     const res = await projectionService.createOrder({
       numero_orden: data.numero_orden,
       descripcion: data.descripcion,
@@ -330,11 +363,13 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
       snapshot_proyeccion: {
         templateId: data.id_plantilla,
         templateCodigo: activeTpl.codigo,
+        ...(warehousePrefix ? { warehousePrefix } : {}),
         startMonth: '',
         endMonth: '',
         columnas_meses: [],
         ignoreZeroMonths: true,
-        items: cleanItems
+        items: cleanItems,
+        config: configDePlantilla(activeTpl)
       }
     })
 
@@ -411,11 +446,7 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
     setErrorMsg(null)
     try {
       // Las cantidades salen de lo aprobado (snapshot.approval_summary); el plan queda guardado en Supabase
-      const warehousePrefix = ord.snapshot_proyeccion?.warehousePrefix || 'IMP'
-      const plan = await packingListService.generateOrderPackingPlan(
-        ord as any,
-        warehousePrefix
-      )
+      const plan = await packingListService.generateOrderPackingPlan(ord as any)
       setPackingPreviousView(viewMode === 'packing_list' ? 'matrix' : viewMode)
       setPackingPlan(plan)
       setViewMode('packing_list')
@@ -640,8 +671,7 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
             }
           }))
         }
-        const warehousePrefix = (freshOrder.snapshot_proyeccion as any)?.warehousePrefix || 'IMP'
-        const plan = await packingListService.generateOrderPackingPlan(orderToPlan, warehousePrefix)
+        const plan = await packingListService.generateOrderPackingPlan(orderToPlan)
         setPackingPlan(plan)
         setPackingPreviousView('matrix')
         setViewMode('packing_list')
@@ -770,8 +800,8 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
   // Filas calculadas reactivamente por el motor de fórmulas
   const calculatedRows = useMemo(() => {
     if (!activeTemplate) return []
-    return projectionFormulaEngine.calculateAll(items, activeTemplate, liveStockMap)
-  }, [items, activeTemplate, liveStockMap])
+    return projectionFormulaEngine.calculateAll(items, activeTemplate, liveStockMap, categorias)
+  }, [items, activeTemplate, liveStockMap, categorias])
 
   /**
    * AUTOGUARDADO: 1,2 s después del último cambio guarda en la orden (Supabase)
@@ -787,7 +817,8 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
       startMonth,
       endMonth,
       ignoreZeroMonths,
-      items
+      items,
+      config: orderConfig
     }
     const json = JSON.stringify(core)
     if (json === lastSavedRef.current) return
@@ -814,7 +845,7 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
     return () => clearTimeout(timer)
     // calculatedRows depende de items: no hace falta como dependencia
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, startMonth, endMonth, ignoreZeroMonths, autosaveMonths, selectedOrder?.id_orden, viewMode, isOrderLocked, saveRetry])
+  }, [items, startMonth, endMonth, ignoreZeroMonths, autosaveMonths, orderConfig, selectedOrder?.id_orden, viewMode, isOrderLocked, saveRetry])
 
   // Avisar si se intenta cerrar la pestaña con cambios sin guardar
   useEffect(() => {
@@ -908,7 +939,7 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
       return
     }
 
-    const initialStock = liveStockMap.get(cleanName) || 0
+    const initialStock = buscarStock(liveStockMap, product.id_producto, product.nombre) ?? 0
     const newItem: ProjectionItem = {
       id_item: Date.now() + Math.floor(Math.random() * 1000),
       id_plantilla: activeTemplate?.id_plantilla || 1,
@@ -1116,22 +1147,8 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
     try {
       const dbProp = formulaKeyMap[colKey]
       if (dbProp) {
-        const res = await projectionService.updateColumnFormula(
-          activeTemplate.id_plantilla,
-          colKey,
-          newFormula
-        )
-
-        if (!res.success) {
-          setErrorMsg(res.error || 'No se pudo guardar la ecuación.')
-          return
-        }
-
-        setTemplates((prev) =>
-          prev.map((t) =>
-            t.id_plantilla === activeTemplate.id_plantilla ? { ...t, [dbProp]: newFormula } : t
-          )
-        )
+        // Solo cambia esta orden; la plantilla queda igual
+        setOrderConfig((c) => (c ? { ...c, [dbProp]: newFormula } : c))
       } else {
         const currentCustoms = activeTemplate.columnas_personalizadas || []
         const updatedCustoms = currentCustoms.map((c) =>
@@ -1145,23 +1162,7 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
             : c
         )
 
-        const res = await projectionService.saveCustomColumns(
-          activeTemplate.id_plantilla,
-          updatedCustoms
-        )
-
-        if (!res.success) {
-          setErrorMsg(res.error || 'No se pudo guardar la columna personalizada.')
-          return
-        }
-
-        setTemplates((prev) =>
-          prev.map((t) =>
-            t.id_plantilla === activeTemplate.id_plantilla
-              ? { ...t, columnas_personalizadas: updatedCustoms }
-              : t
-          )
-        )
+        setOrderConfig((c) => (c ? { ...c, columnas_personalizadas: updatedCustoms } : c))
       }
 
       setSuccessMsg(`Ecuación para "${draftCustomName || colKey}" actualizada y recalculada para todos los productos.`)
@@ -1194,22 +1195,7 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
     const updatedCols = [...existingCols, newCol]
 
     try {
-      const res = await projectionService.saveCustomColumns(
-        activeTemplate.id_plantilla,
-        updatedCols
-      )
-      if (!res.success) {
-        setErrorMsg(res.error || 'Error al agregar la columna.')
-        return
-      }
-
-      setTemplates((prev) =>
-        prev.map((t) =>
-          t.id_plantilla === activeTemplate.id_plantilla
-            ? { ...t, columnas_personalizadas: updatedCols }
-            : t
-        )
-      )
+      setOrderConfig((c) => (c ? { ...c, columnas_personalizadas: updatedCols } : c))
 
       setSuccessMsg(`Columna calculada "${newCol.nombre}" creada y recalculada para toda la matriz.`)
       setAddColumnModalOpen(false)
@@ -1231,14 +1217,7 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
 
     const updatedCols = (activeTemplate.columnas_personalizadas || []).filter((c) => c.id !== colId)
     try {
-      await projectionService.saveCustomColumns(activeTemplate.id_plantilla, updatedCols)
-      setTemplates((prev) =>
-        prev.map((t) =>
-          t.id_plantilla === activeTemplate.id_plantilla
-            ? { ...t, columnas_personalizadas: updatedCols }
-            : t
-        )
-      )
+      setOrderConfig((c) => (c ? { ...c, columnas_personalizadas: updatedCols } : c))
       setSuccessMsg(`Columna "${colName}" eliminada de la matriz.`)
       if (equationModalOpen && selectedColumnForEquation === colId) {
         setEquationModalOpen(false)
@@ -1340,24 +1319,16 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
     }
 
     try {
-      const res = await projectionService.updateTemplateParams(activeTemplate.id_plantilla, payload)
-      if (!res.success) {
-        setErrorMsg(res.error || 'No se pudieron actualizar los parámetros.')
-        return
-      }
-
-      setTemplates((prev) =>
-        prev.map((t) =>
-          t.id_plantilla === activeTemplate.id_plantilla
-            ? {
-                ...t,
-                lead_time_meses: payload.lead_time_meses,
-                seguridad_pct: payload.seguridad_pct,
-                factor_compra: payload.factor_compra,
-                dias_por_mes: payload.dias_por_mes
-              }
-            : t
-        )
+      setOrderConfig((c) =>
+        c
+          ? {
+              ...c,
+              lead_time_meses: payload.lead_time_meses,
+              seguridad_pct: payload.seguridad_pct,
+              factor_compra: payload.factor_compra,
+              dias_por_mes: payload.dias_por_mes
+            }
+          : c
       )
 
       setSuccessMsg('Fórmulas y parámetros de proyección recalculados y guardados correctamente.')
@@ -1618,6 +1589,7 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
           templates={templates}
           onSelectOrder={handleSelectOrder}
           onCreateOrderClick={() => setNewOrderModalOpen(true)}
+          onOpenTemplates={onOpenTemplates}
           onDeleteOrder={handleDeleteOrder}
           onOpenReceptions={onOpenReceptions}
           onOpenPackingPlan={handleOpenPackingPlan}
@@ -1658,6 +1630,7 @@ export function ProjectionsPage({ onBack, onOpenReceptions }: ProjectionsPagePro
         plan={packingPlan}
         onBack={() => setViewMode(packingPreviousView || (selectedOrder ? 'matrix' : 'list'))}
         onOpenReceptions={onOpenReceptions}
+        onPlanChange={setPackingPlan}
       />
     )
   }

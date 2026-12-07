@@ -11,7 +11,7 @@ import { MovementsPage } from './pages/movements'
 import { DespachosConstruccionPage } from './pages/despachos/DespachosConstruccionPage'
 import { CoolersPage } from './pages/coolers/CoolersPage'
 import { ProductsPage } from './pages/ProductsPage'
-import { ProjectionsPage } from './pages/projections'
+import { ProjectionsPage, TemplatesPage } from './pages/projections'
 import { ReceptionsPage } from './pages/ReceptionsPage'
 import { UsersPage } from './pages/UsersPage'
 
@@ -25,6 +25,7 @@ type Section =
   | 'recepciones'
   | 'auditorias'
   | 'ordenes'
+  | 'plantillas'
   | 'contenedores'
   | 'usuarios'
 
@@ -88,6 +89,19 @@ const NAV_GROUPS: NavGroup[] = [
           <>
             <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
             <polyline points="16 7 22 7 22 13" />
+          </>,
+        ),
+        visible: (p) => canAccess(p, 'ORDENES.VER', ['ADMINISTRADOR', 'COMPRADOR']),
+      },
+      {
+        id: 'plantillas',
+        label: 'Plantillas de proyección',
+        hint: 'Encabezados y fórmulas para órdenes nuevas',
+        icon: icon(
+          <>
+            <rect width="18" height="18" x="3" y="3" rx="2" />
+            <path d="M3 9h18" />
+            <path d="M9 21V9" />
           </>,
         ),
         visible: (p) => canAccess(p, 'ORDENES.VER', ['ADMINISTRADOR', 'COMPRADOR']),
@@ -238,6 +252,7 @@ const SECTION_TITLES: Record<Section, string> = {
   recepciones: 'Recepciones RFID',
   auditorias: 'Auditorías ERI',
   ordenes: 'Órdenes y proyecciones',
+  plantillas: 'Plantillas de proyección',
   contenedores: 'Control de contenedores',
   usuarios: 'Usuarios y roles',
 }
@@ -472,7 +487,13 @@ export default function App() {
           ) : section === 'auditorias' ? (
             <AuditsPage onBack={() => setSection('dashboard')} />
           ) : section === 'ordenes' ? (
-            <ProjectionsPage onBack={() => setSection('dashboard')} onOpenReceptions={() => setSection('recepciones')} />
+            <ProjectionsPage
+              onBack={() => setSection('dashboard')}
+              onOpenReceptions={() => setSection('recepciones')}
+              onOpenTemplates={() => setSection('plantillas')}
+            />
+          ) : section === 'plantillas' ? (
+            <TemplatesPage onBack={() => setSection('ordenes')} />
           ) : section === 'contenedores' ? (
             <ContainersPage
               onBack={() => setSection('dashboard')}

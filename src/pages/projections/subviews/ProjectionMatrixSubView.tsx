@@ -1,16 +1,27 @@
-import type { RefObject } from 'react'
+import { useEffect, useState, type RefObject } from 'react'
 import type {
   CalculableColumnKey,
   CalculatedProjectionRow,
   ColumnDisplayFormat,
   ProjectionItem,
   ProjectionOrder,
-  ProjectionTemplate
+  ProjectionTemplate,
+  StandardColumnId
 } from '../../../types/projections'
 import { ProjectionMonthRangeBar } from '../components/ProjectionMonthRangeBar'
 import { ProjectionFormulaBar } from '../components/ProjectionFormulaBar'
+import { aNombres, diccionarioDe } from '../templateHeaders'
+import { buscarStock } from '../../../services/stockLookup'
 
-const formatCustomColumnValue = (val: number, formato?: ColumnDisplayFormat): string => {
+/** Tono de los estados de texto más comunes (por ejemplo, la columna Estado de Store). */
+const TONO_TEXTO: Record<string, string> = {
+  REPONER: 'is-danger',
+  REVISAR: 'is-warning',
+  BIEN: 'is-success'
+}
+
+const formatCustomColumnValue = (val: number | string, formato?: ColumnDisplayFormat): string => {
+  if (typeof val === 'string') return val || '—'
   if (typeof val !== 'number' || isNaN(val)) return '0'
   switch (formato) {
     case 'decimal':
@@ -148,6 +159,21 @@ export function ProjectionMatrixSubView({
   onDeleteItem
 }: ProjectionMatrixSubViewProps) {
   const num = (n: number) => n.toLocaleString('es-PE')
+  // Cuadro en grande: la matriz ocupa toda la pantalla, como una hoja de Excel
+  const [ampliado, setAmpliado] = useState(false)
+  useEffect(() => {
+    if (!ampliado) return
+    const cerrarConEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.querySelector('[role="dialog"]')) setAmpliado(false)
+    }
+    const overflowPrevio = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    window.addEventListener('keydown', cerrarConEsc)
+    return () => {
+      document.body.style.overflow = overflowPrevio
+      window.removeEventListener('keydown', cerrarConEsc)
+    }
+  }, [ampliado])
   const ETAPA: Record<string, { label: string; tone: string }> = {
     BORRADOR: { label: 'Borrador', tone: '' },
     FALTA_APROBACION: { label: 'Falta aprobación', tone: 'is-warning' },
@@ -156,9 +182,20 @@ export function ProjectionMatrixSubView({
   }
   const etapa = ETAPA[selectedOrder?.estado ?? 'BORRADOR'] ?? ETAPA.BORRADOR
   const meses = activeTemplate?.columnas_meses ?? []
+  const dicNombres = activeTemplate ? diccionarioDe(activeTemplate) : null
+  const conNombres = (f: string) => (dicNombres && f ? aNombres(f, dicNombres) : f)
   const personalizadas = activeTemplate?.columnas_personalizadas ?? []
   const sinMeses = meses.length === 0
-  const totalColumnas = 10 + meses.length + personalizadas.length
+  // Columnas fijas: cada plantilla puede renombrarlas u ocultarlas
+  const colCfg = activeTemplate?.columnas_estandar ?? {}
+  const visible = (id: StandardColumnId) => colCfg[id]?.visible !== false
+  const nombreCol = (id: StandardColumnId, defecto: string) => colCfg[id]?.nombre?.trim() || defecto
+  const enDias = activeTemplate?.lead_time_unidad === 'DIAS'
+  const diasMes = Number(activeTemplate?.dias_por_mes) || 30
+  const estandarVisibles = (
+    ['stock_min', 'seguridad', 'stock_min_f', 'stock_min_redondeado', 'compra_sugerida', 'meses_duracion'] as StandardColumnId[]
+  ).filter(visible).length
+  const totalColumnas = 5 + estandarVisibles + meses.length + personalizadas.length
 
   const guardado =
     saveState.status === 'saving'
@@ -190,7 +227,7 @@ export function ProjectionMatrixSubView({
   )
 
   return (
-    <section className="mx-view" aria-labelledby="mx-title">
+    <section className={`mx-view${ampliado ? ' is-ampliado' : ''}`} aria-labelledby="mx-title">
       <button type="button" className="link-back" onClick={onBackToList}>
         Volver a la lista de órdenes
       </button>
@@ -367,6 +404,14 @@ export function ProjectionMatrixSubView({
 
       {/* Añadir productos */}
       <div className="mp-toolbar mx-toolbar">
+        {ampliado && (
+          <p className="mx-ampliado-title">
+            Proyección de {selectedOrder?.numero_orden ?? 'la orden'}
+            <span>
+              {num(items.length)} {items.length === 1 ? 'producto' : 'productos'}
+            </span>
+          </p>
+        )}
         {isOrderLocked ? (
           <p className="rc-step-text">La orden ya fue emitida: no se pueden agregar ni quitar productos.</p>
         ) : (
@@ -394,13 +439,14 @@ export function ProjectionMatrixSubView({
                 {matchingCatalogProducts.length > 0 ? (
                   matchingCatalogProducts.map((p) => {
                     const isAdded = items.some((it) => it.nombre_producto.toUpperCase() === p.nombre.toUpperCase())
+                    const stockP = buscarStock(liveStockMap, p.id_producto, p.nombre)
                     return (
                       <div key={p.sku || p.nombre} className={`mx-option${isAdded ? ' is-added' : ''}`}>
                         <div className="mx-option-body">
                           <span className="mx-option-name">{p.nombre}</span>
                           <span className="mx-option-meta">
                             {p.sku ?? 'Sin SKU'}
-                            {liveStockMap.has(p.nombre) ? `, stock ${num(liveStockMap.get(p.nombre) ?? 0)}` : ''}
+                            {stockP !== undefined ? `, stock ${num(stockP)}` : ''}
                           </span>
                         </div>
                         {isAdded ? (
@@ -420,6 +466,15 @@ export function ProjectionMatrixSubView({
             )}
           </div>
         )}
+        <button
+          type="button"
+          className="button secondary mx-ampliar"
+          aria-pressed={ampliado}
+          onClick={() => setAmpliado((v) => !v)}
+          title={ampliado ? 'Volver a la vista normal (Esc)' : 'La matriz ocupa toda la pantalla'}
+        >
+          {ampliado ? 'Salir de pantalla grande' : 'Ver cuadro en grande'}
+        </button>
       </div>
 
       {/* Matriz */}
@@ -480,18 +535,25 @@ export function ProjectionMatrixSubView({
                 <span className="mx-th-name">Stock real</span>
                 <span className="mx-th-rule">En almacén</span>
               </th>
-              {thFormula(
-                'stock_min',
-                'Stock mínimo',
-                activeTemplate?.formula_stock_min ? 'Fórmula propia' : `Promedio × ${activeTemplate?.lead_time_meses || 3} meses`
-              )}
-              {thFormula(
-                'seguridad',
-                'Seguridad',
-                activeTemplate?.formula_seguridad ? 'Fórmula propia' : `${Math.round((activeTemplate?.seguridad_pct || 0.2) * 100)} % del mínimo`
-              )}
-              {thFormula('stock_min_f', 'Mínimo final', activeTemplate?.formula_stock_min_f ? 'Fórmula propia' : 'Mínimo + seguridad')}
-              {thFormula('stock_min_redondeado', 'Redondeado', 'Editable')}
+              {visible('stock_min') &&
+                thFormula(
+                  'stock_min',
+                  nombreCol('stock_min', 'Stock mínimo'),
+                  activeTemplate?.formula_stock_min ? 'Fórmula propia' : `Promedio × ${activeTemplate?.lead_time_meses || 3} meses`
+                )}
+              {visible('seguridad') &&
+                thFormula(
+                  'seguridad',
+                  nombreCol('seguridad', 'Seguridad'),
+                  activeTemplate?.formula_seguridad ? 'Fórmula propia' : `${Math.round((activeTemplate?.seguridad_pct || 0.2) * 100)} % del mínimo`
+                )}
+              {visible('stock_min_f') &&
+                thFormula(
+                  'stock_min_f',
+                  nombreCol('stock_min_f', 'Mínimo final'),
+                  activeTemplate?.formula_stock_min_f ? 'Fórmula propia' : 'Mínimo + seguridad'
+                )}
+              {visible('stock_min_redondeado') && thFormula('stock_min_redondeado', nombreCol('stock_min_redondeado', 'Redondeado'), 'Editable')}
 
               {personalizadas.map((col) => (
                 <th
@@ -499,7 +561,7 @@ export function ProjectionMatrixSubView({
                   scope="col"
                   className={`mx-num mx-fx mx-custom${selectedColumnForEquation === col.id ? ' is-selected' : ''}`}
                   onClick={() => onOpenEquationModal(col.id)}
-                  title={`${col.nombre}: ${col.formula}. Clic para editar la fórmula.`}
+                  title={`${col.nombre}: ${conNombres(col.formula)}. Clic para editar la fórmula.`}
                 >
                   <span className="mx-th-name">
                     {col.nombre} <span className="mx-fx-mark">fx</span>
@@ -508,13 +570,15 @@ export function ProjectionMatrixSubView({
                 </th>
               ))}
 
-              {thFormula(
-                'compra_sugerida',
-                'Compra',
-                activeTemplate?.formula_compra ? 'Fórmula propia' : `Factor × ${activeTemplate?.factor_compra || 2}`,
-                ' mx-buy'
-              )}
-              {thFormula('meses_duracion', 'Duración', 'Meses de stock')}
+              {visible('compra_sugerida') &&
+                thFormula(
+                  'compra_sugerida',
+                  nombreCol('compra_sugerida', 'Compra'),
+                  activeTemplate?.formula_compra ? 'Fórmula propia' : `Factor × ${activeTemplate?.factor_compra || 2}`,
+                  ' mx-buy'
+                )}
+              {visible('meses_duracion') &&
+                thFormula('meses_duracion', nombreCol('meses_duracion', 'Duración'), enDias ? 'Días de stock' : 'Meses de stock')}
               <th scope="col" className="mx-actions-col">
                 <span className="visually-hidden">Acciones</span>
               </th>
@@ -612,10 +676,11 @@ export function ProjectionMatrixSubView({
                       )}
                     </td>
 
-                    <td className="mx-num">{num(r.stock_min)}</td>
-                    <td className="mx-num">{num(r.seguridad)}</td>
-                    <td className="mx-num">{num(r.stock_min_f)}</td>
+                    {visible('stock_min') && <td className="mx-num">{num(r.stock_min)}</td>}
+                    {visible('seguridad') && <td className="mx-num">{num(r.seguridad)}</td>}
+                    {visible('stock_min_f') && <td className="mx-num">{num(r.stock_min_f)}</td>}
 
+                    {visible('stock_min_redondeado') && (
                     <td className="mx-num">
                       {!isOrderLocked ? (
                         <>
@@ -645,15 +710,34 @@ export function ProjectionMatrixSubView({
                         <strong>{num(r.stock_min_redondeado)}</strong>
                       )}
                     </td>
+                    )}
 
-                    {personalizadas.map((col) => (
-                      <td key={col.id} className="mx-num mx-custom">
-                        {formatCustomColumnValue(r.valores_personalizados?.[col.id] ?? 0, col.formato)}
-                      </td>
-                    ))}
+                    {personalizadas.map((col) => {
+                      const valor = r.valores_personalizados?.[col.id] ?? 0
+                      if (col.formato === 'texto' || typeof valor === 'string') {
+                        const tonoTexto = TONO_TEXTO[String(valor).toUpperCase()]
+                        return (
+                          <td key={col.id} className="mx-custom mx-text">
+                            {tonoTexto ? (
+                              <span className={`pf-level ${tonoTexto}`}>{formatCustomColumnValue(valor, col.formato)}</span>
+                            ) : (
+                              formatCustomColumnValue(valor, col.formato)
+                            )}
+                          </td>
+                        )
+                      }
+                      return (
+                        <td key={col.id} className="mx-num mx-custom">
+                          {formatCustomColumnValue(valor, col.formato)}
+                        </td>
+                      )
+                    })}
 
-                    <td className={`mx-num mx-buy${r.compra_sugerida > 0 ? ' has-value' : ''}`}>{num(r.compra_sugerida)}</td>
+                    {visible('compra_sugerida') && (
+                      <td className={`mx-num mx-buy${r.compra_sugerida > 0 ? ' has-value' : ''}`}>{num(r.compra_sugerida)}</td>
+                    )}
 
+                    {visible('meses_duracion') && (
                     <td
                       className="mx-num mx-duration"
                       title={
@@ -665,11 +749,20 @@ export function ProjectionMatrixSubView({
                       }
                     >
                       <span className={`pf-level ${tono}`}>
-                        {sinDato ? r.texto_duracion : `${r.meses_duracion.toLocaleString('es-PE', { maximumFractionDigits: 1 })} meses`}
+                        {sinDato
+                          ? r.texto_duracion
+                          : enDias
+                            ? `${Math.round(r.meses_duracion * diasMes).toLocaleString('es-PE')} días`
+                            : `${r.meses_duracion.toLocaleString('es-PE', { maximumFractionDigits: 1 })} meses`}
                       </span>
-                      {!sinDato && <span className="mx-sub">Se agota: {r.fecha_quiebre}</span>}
+                      {!sinDato && (
+                        <span className="mx-sub">
+                          {r.texto_duracion}, se agota el {r.fecha_quiebre}
+                        </span>
+                      )}
                       {r.texto_duracion === 'Sin stock' && <span className="mx-sub">Ingresa el stock real</span>}
                     </td>
+                    )}
 
                     <td className="mx-actions-col">
                       {!isOrderLocked && (

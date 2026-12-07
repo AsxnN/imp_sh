@@ -100,7 +100,7 @@ export function leerRegla(rule: Rule | null | undefined): CalculoPaleta & { tipo
 /** Una línea legible del empaque, p. ej. "20 u/paquete, 11 paquetes por fila, 9 filas". */
 export function describirEmpaque(rule: Rule | null | undefined, modo?: ModoManejoCodigo | null): string {
   if (normalizarModo(modo) === 'SUELTO_CAMPO') return 'Suelto, se cuenta por unidad'
-  if (!rule) return 'Sin empaque asignado'
+  if (!rule) return normalizarModo(modo) === 'PICKING_CAJA' ? 'Empaque por definir' : 'Paletizado por definir'
   const r = leerRegla(rule)
   const singular = nombreEmpaque(r.tipoEmpaque, 1)
   const porFila = nombreEmpaque(r.tipoEmpaque, r.empaquesPorFila)

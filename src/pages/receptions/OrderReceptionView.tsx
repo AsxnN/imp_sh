@@ -4,6 +4,8 @@ import type { OrderPackingPlan } from '../../services/packingListService'
 import type { ContainerRecord } from '../../types/containers'
 import type { ImportOrder, OrderReceptionState } from '../../types/receptions'
 import { projectionService } from '../../services/projectionService'
+import { resumenRecibido } from '../../services/orderReceptionService'
+import { MODO_INFO, normalizarModo } from '../products/empaque'
 
 interface Props {
   order: ImportOrder
@@ -64,19 +66,8 @@ export function OrderReceptionView({
     setIsChangingContainer(false)
   }
 
-  // Avance por producto según las paletas registradas
-  const productStats = useMemo(() => {
-    const map = new Map<number, { unidades: number; cajas: number; paletas: number }>()
-    for (const pal of receptionState.paletas_recibidas) {
-      const prev = map.get(pal.id_producto) ?? { unidades: 0, cajas: 0, paletas: 0 }
-      map.set(pal.id_producto, {
-        unidades: prev.unidades + pal.unidades,
-        cajas: prev.cajas + pal.cajas,
-        paletas: prev.paletas + 1
-      })
-    }
-    return map
-  }, [receptionState.paletas_recibidas])
+  // Avance por producto: paletas con tag e ingresos sin paleta (por caja, serializado, suelto en campo)
+  const productStats = useMemo(() => resumenRecibido(receptionState), [receptionState])
 
   // Lo que debería llegar según el plan de paletizado
   const planMap = useMemo(() => {
@@ -88,10 +79,19 @@ export function OrderReceptionView({
   }, [packingPlan])
 
   const lineas = order.detalles ?? []
+  // Productos paletizados sin unidades por caja o cajas por paleta: no se pueden recibir sus paletas todavía
+  const sinPaletizado = lineas.filter(
+    (d) =>
+      normalizarModo(d.producto?.modo_manejo) === 'PALETIZADO' &&
+      (!d.producto?.regla_empaque?.unidades_por_caja || !d.producto?.regla_empaque?.cajas_por_paleta)
+  )
   const liquidada = order.estado === 'RECIBIDA' || receptionState.estado_recepcion === 'LIQUIDADA'
   const contenedorListo = receptionState.contenedor_confirmado && !isChangingContainer
   const bloqueado = !liquidada && !contenedorListo
-  const paletasRegistradas = receptionState.paletas_recibidas.length
+  // Lo que habilita liquidar: paletas con tag e ingresos sin paleta (por caja, serie, suelto)
+  const soloPaletas = receptionState.paletas_recibidas.length
+  const ingresosSinPaleta = receptionState.items_recibidos?.length ?? 0
+  const paletasRegistradas = soloPaletas + ingresosSinPaleta
   // Las órdenes recibidas antes de la migración 202611190002 no tienen paletas ligadas en la base.
   const sinRegistroLocal = liquidada && paletasRegistradas === 0 && !receptionState.contenedor_confirmado
 
@@ -168,7 +168,7 @@ export function OrderReceptionView({
               className={`button${paletasRegistradas === 0 ? ' secondary' : ''}`}
               onClick={onGoToLiquidation}
               disabled={paletasRegistradas === 0}
-              title={paletasRegistradas === 0 ? 'Registra al menos una paleta para liquidar' : undefined}
+              title={paletasRegistradas === 0 ? 'Registra al menos una paleta o un ingreso para liquidar' : undefined}
             >
               Liquidar orden
             </button>
@@ -218,9 +218,12 @@ export function OrderReceptionView({
         </div>
         <div className="kpi">
           <dt className="kpi-label">Paletas registradas</dt>
-          <dd className="kpi-value">{sinRegistroLocal ? 'Sin dato' : num(paletasRegistradas)}</dd>
+          <dd className="kpi-value">{sinRegistroLocal ? 'Sin dato' : num(soloPaletas)}</dd>
           <dd className="kpi-context">
             {totales.paletasPrevistas > 0 ? `De ${num(totales.paletasPrevistas)} previstas` : 'Sin plan de paletizado'}
+            {ingresosSinPaleta > 0
+              ? `, más ${num(ingresosSinPaleta)} ${ingresosSinPaleta === 1 ? 'ingreso' : 'ingresos'} sin paleta`
+              : ''}
           </dd>
         </div>
         <div className="kpi">
@@ -305,17 +308,31 @@ export function OrderReceptionView({
         <div className="mi-step-head">
           <h2 id="rc-step-2" className="mi-step-title">
             <span className="mi-step-num" aria-hidden="true">2</span>
-            {liquidada ? 'Lo que se recibió' : 'Registra las paletas de cada producto'}
+            {liquidada ? 'Lo que se recibió' : 'Registra lo que llegó de cada producto'}
           </h2>
         </div>
         {bloqueado && <p className="rc-step-text">Vincula el contenedor en el paso 1 para empezar.</p>}
+        {!liquidada && !sinRegistroLocal && sinPaletizado.length > 0 && (
+          <div className="mi-alert is-danger" role="alert">
+            <strong>
+              {sinPaletizado.length === 1
+                ? `Falta la paletización de ${sinPaletizado[0].producto?.nombre ?? 'un producto'}`
+                : `Falta la paletización de ${sinPaletizado.length} productos: ${sinPaletizado.map((d) => d.producto?.nombre).join(', ')}`}
+              .
+            </strong>{' '}
+            Sin unidades por caja y cajas por paleta no se pueden registrar sus paletas. Anótalas en el packing list de la
+            orden {order.numero_orden} (Atención requerida) o en Maestros y empaque, ficha del producto.
+          </div>
+        )}
 
         {lineas.length === 0 ? (
           <p className="pf-empty">Esta orden no tiene productos.</p>
         ) : (
           <ul className={`rc-lines${bloqueado ? ' is-locked' : ''}`}>
             {lineas.map((d) => {
-              const st = productStats.get(d.id_producto) ?? { unidades: 0, cajas: 0, paletas: 0 }
+              const st = productStats.get(d.id_producto) ?? { unidades: 0, cajas: 0, paletas: 0, ingresos: 0 }
+              const modo = normalizarModo(d.producto?.modo_manejo)
+              const paletizado = modo === 'PALETIZADO'
               const plan = planMap.get(d.id_producto)
               const pedidas = Number(d.cantidad_pedida) || 0
               const pct = pedidas > 0 ? Math.min(100, Math.round((st.unidades / pedidas) * 100)) : 0
@@ -329,14 +346,22 @@ export function OrderReceptionView({
                       ? { label: 'En curso', tone: 'is-brand' }
                       : { label: 'Pendiente', tone: '' }
               const regla = d.producto?.regla_empaque
+              const faltaPaletizado = paletizado && (!regla?.unidades_por_caja || !regla?.cajas_por_paleta)
               return (
                 <li key={d.id_detalle} className="rc-line">
                   <div className="mc-row-body">
                     <span className="mc-row-name">{d.producto?.nombre}</span>
                     <span className="mc-row-desc">
-                      {d.producto?.sku}
-                      {regla ? `, ${regla.unidades_por_caja} u por caja, ${regla.cajas_por_paleta} cajas por paleta` : ''}
+                      {d.producto?.sku}, {MODO_INFO[modo].label.toLowerCase()}
+                      {paletizado
+                        ? !faltaPaletizado && regla
+                          ? `, ${regla.unidades_por_caja} u por caja, ${regla.cajas_por_paleta} cajas por paleta`
+                          : ''
+                        : modo === 'PICKING_CAJA' && regla
+                          ? `, ${regla.unidades_por_caja} u por caja`
+                          : ''}
                     </span>
+                    {faltaPaletizado && !liquidada && <span className="pf-level is-danger">Falta paletización</span>}
                   </div>
 
                   <div className="rc-progress">
@@ -353,9 +378,19 @@ export function OrderReceptionView({
                       />
                     </span>
                     <span className="mc-row-desc">
-                      {num(st.paletas)} {st.paletas === 1 ? 'paleta' : 'paletas'}
-                      {plan ? ` de ${num(plan.paletas)} previstas` : ''}, {num(st.cajas)}
-                      {plan ? ` de ${num(plan.cajas)}` : ''} cajas
+                      {paletizado ? (
+                        <>
+                          {num(st.paletas)} {st.paletas === 1 ? 'paleta' : 'paletas'}
+                          {plan ? ` de ${num(plan.paletas)} previstas` : ''}, {num(st.cajas)}
+                          {plan ? ` de ${num(plan.cajas)}` : ''} cajas
+                        </>
+                      ) : modo === 'SERIALIZADO' ? (
+                        `${num(st.ingresos)} ${st.ingresos === 1 ? 'equipo' : 'equipos'} con número de serie`
+                      ) : modo === 'PICKING_CAJA' ? (
+                        `${num(st.cajas)} cajas en ${num(st.ingresos)} ${st.ingresos === 1 ? 'ingreso' : 'ingresos'}`
+                      ) : (
+                        `${num(st.ingresos)} ${st.ingresos === 1 ? 'ingreso' : 'ingresos'} a la zona de campo`
+                      )}
                     </span>
                   </div>
 
@@ -366,7 +401,17 @@ export function OrderReceptionView({
                       disabled={bloqueado || sinRegistroLocal}
                       onClick={() => onSelectProduct(d.id_producto)}
                     >
-                      {liquidada ? 'Ver paletas' : 'Registrar paletas'}
+                      {liquidada
+                        ? paletizado
+                          ? 'Ver paletas'
+                          : 'Ver lo recibido'
+                        : faltaPaletizado
+                          ? 'Ver qué falta'
+                          : paletizado
+                          ? 'Registrar paletas'
+                          : modo === 'SERIALIZADO'
+                            ? 'Registrar equipos'
+                            : 'Registrar ingreso'}
                     </button>
                   </div>
                 </li>

@@ -19,6 +19,7 @@ import {
 } from '../empaque'
 import { productoRepository } from '../repositories/ProductRepository'
 import { getEstrategiaManejo } from '../strategies/RegistroEstrategias'
+import { empaquePorDefinir } from '../strategies/PaletizadoStrategy'
 import {
   getProductRule,
   getProductSerialProfile,
@@ -83,9 +84,9 @@ export function ProductsSubView({
   // 3. Campos de empaque: PALETIZADO y POR CAJA
   // (en BD: cajas_por_camada = empaques por fila, numero_camadas = filas por paleta)
   const [tipoEmpaque, setTipoEmpaque] = useState('CAJA')
-  const [unidadesPorCaja, setUnidadesPorCaja] = useState('1')
-  const [cajasPorCamada, setCajasPorCamada] = useState('1')
-  const [numeroCamadas, setNumeroCamadas] = useState('1')
+  const [unidadesPorCaja, setUnidadesPorCaja] = useState('')
+  const [cajasPorCamada, setCajasPorCamada] = useState('')
+  const [numeroCamadas, setNumeroCamadas] = useState('')
   const [largoCm, setLargoCm] = useState('')
   const [anchoCm, setAnchoCm] = useState('')
   const [altoCm, setAltoCm] = useState('')
@@ -170,9 +171,9 @@ export function ProductsSubView({
 
     // Reset empaque
     setTipoEmpaque('CAJA')
-    setUnidadesPorCaja('1')
-    setCajasPorCamada('1')
-    setNumeroCamadas('1')
+    setUnidadesPorCaja('')
+    setCajasPorCamada('')
+    setNumeroCamadas('')
     setLargoCm('')
     setAnchoCm('')
     setAltoCm('')
@@ -230,9 +231,9 @@ export function ProductsSubView({
     const rule: Rule | null = getProductRule(p)
     if (rule) {
       setTipoEmpaque(rule.tipo_empaque || 'CAJA')
-      setUnidadesPorCaja(String(rule.unidades_por_caja ?? 1))
-      setCajasPorCamada(String(rule.cajas_por_camada ?? rule.cajas_por_camita ?? 1))
-      setNumeroCamadas(String(rule.numero_camadas ?? rule.camitas_por_paleta ?? 1))
+      setUnidadesPorCaja(String(rule.unidades_por_caja ?? ''))
+      setCajasPorCamada(String(rule.cajas_por_camada ?? rule.cajas_por_camita ?? ''))
+      setNumeroCamadas(String(rule.numero_camadas ?? rule.camitas_por_paleta ?? ''))
       setLargoCm(rule.largo_caja_cm ? String(rule.largo_caja_cm) : '')
       setAnchoCm(rule.ancho_caja_cm ? String(rule.ancho_caja_cm) : '')
       setAltoCm(rule.alto_caja_cm ? String(rule.alto_caja_cm) : '')
@@ -241,9 +242,9 @@ export function ProductsSubView({
       setCurrentImagePath(rule.imagen_armado_path ?? null)
     } else {
       setTipoEmpaque('CAJA')
-      setUnidadesPorCaja('1')
-      setCajasPorCamada('1')
-      setNumeroCamadas('1')
+      setUnidadesPorCaja('')
+      setCajasPorCamada('')
+      setNumeroCamadas('')
       setLargoCm('')
       setAnchoCm('')
       setAltoCm('')
@@ -582,21 +583,25 @@ export function ProductsSubView({
                       </label>
                       <label>
                         Unidades por {empaqueSingular}
-                        <input type="number" min="1" step="1" value={unidadesPorCaja} onChange={(e) => setUnidadesPorCaja(e.target.value)} required />
+                        <input type="number" min="0" step="1" value={unidadesPorCaja} onChange={(e) => setUnidadesPorCaja(e.target.value)} placeholder="Por definir" />
                       </label>
                       {usaPaleta && (
                         <>
                           <label>
                             {capitalizar(empaquePlural)} por fila
-                            <input type="number" min="1" step="1" value={cajasPorCamada} onChange={(e) => setCajasPorCamada(e.target.value)} required />
+                            <input type="number" min="0" step="1" value={cajasPorCamada} onChange={(e) => setCajasPorCamada(e.target.value)} placeholder="Por definir" />
                           </label>
                           <label>
                             Filas por paleta
-                            <input type="number" min="1" step="1" value={numeroCamadas} onChange={(e) => setNumeroCamadas(e.target.value)} required />
+                            <input type="number" min="0" step="1" value={numeroCamadas} onChange={(e) => setNumeroCamadas(e.target.value)} placeholder="Por definir" />
                           </label>
                         </>
                       )}
                     </div>
+                    <p className="mp-hint">
+                      Si aún no sabes cómo viene paletizado, deja estos datos en blanco: queda como paletizado por
+                      definir. La orden se aprueba por cantidad y el empaque se anota al llegar, en su packing list.
+                    </p>
 
                     <p className="mp-subhead">Medidas y peso de cada {empaqueSingular} (opcional)</p>
                     <div className="mp-fields mp-fields-4">
@@ -672,6 +677,8 @@ export function ProductsSubView({
                       <dd>{serialRequiereIzaje ? 'Con equipo de izaje' : 'Manual o montacargas estándar'}</dd>
                     </div>
                   </dl>
+                ) : empaquePorDefinir({ unidades_por_caja: unidadesPorCaja, cajas_por_camada: cajasPorCamada, numero_camadas: numeroCamadas }, usaPaleta) ? (
+                  <p className="pf-level is-warning">Paletizado por definir. Se anota al llegar, en el packing list de la orden.</p>
                 ) : (
                   <>
                     <EmpaqueJerarquia
@@ -867,7 +874,7 @@ export function ProductsSubView({
                             )}
                           </>
                         ) : (
-                          <span className="mp-missing">Falta la regla de empaque</span>
+                          <span className="mp-missing">Paletizado por definir</span>
                         )}
                       </td>
                       <td>

@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx'
-import { claveAgencia, limpiarTexto, type Agencia } from '../../services/agenciaService'
+import { claveAgencia, limpiarTexto, normalizarTipo, type Agencia, type TipoOperacion } from '../../services/agenciaService'
 
 export const EXTENSIONES_AGENCIAS = ['.xlsx', '.xls', '.csv']
 
@@ -10,6 +10,7 @@ export type HojaLeida = {
   filas: { fila: number; celdas: string[] }[]
   colNombre: number
   colDireccion: number | null
+  colTipo: number | null
 }
 
 export type EstadoFila = 'nueva' | 'actualiza' | 'reactiva' | 'igual' | 'repetida' | 'vacia'
@@ -18,8 +19,12 @@ export type FilaRevisada = {
   fila: number
   nombre: string
   direccion: string
+  /** Tipo reconocido en el archivo (null si la celda está vacía o no es un tipo válido) */
+  tipo: TipoOperacion | null
   estado: EstadoFila
   direccionAnterior: string | null
+  /** Tipo guardado antes, solo cuando el archivo lo cambia */
+  tipoAnterior: TipoOperacion | null | undefined
 }
 
 /** Un .csv puede venir en UTF-8 o en la codificación de Excel en Windows (tildes y ñ). */
@@ -62,15 +67,17 @@ export async function leerHojaAgencias(archivo: File): Promise<HojaLeida> {
 
   const buscar = (re: RegExp) => encabezados.findIndex((h) => re.test(h.toLowerCase()))
   const iDir = buscar(/direcc|domicilio|ubicaci/)
-  let iNom = buscar(/agencia|nombre|sede|sucursal/)
-  if (iNom < 0 || iNom === iDir) iNom = encabezados.findIndex((_, i) => i !== iDir)
+  const iTipo = buscar(/tipo|operaci/)
+  let iNom = buscar(/agencia|nombre|name|sede|sucursal/)
+  if (iNom < 0 || iNom === iDir || iNom === iTipo) iNom = encabezados.findIndex((_, i) => i !== iDir && i !== iTipo)
 
   return {
     hoja,
     encabezados,
     filas: datos.map((f) => ({ fila: f.fila, celdas: Array.from({ length: ancho }, (_, i) => f.celdas[i] ?? '') })),
     colNombre: Math.max(0, iNom),
-    colDireccion: iDir >= 0 ? iDir : null
+    colDireccion: iDir >= 0 ? iDir : null,
+    colTipo: iTipo >= 0 && iTipo !== iNom && iTipo !== iDir ? iTipo : null
   }
 }
 
@@ -79,6 +86,7 @@ export function revisarFilas(
   hoja: HojaLeida,
   colNombre: number,
   colDireccion: number | null,
+  colTipo: number | null,
   existentes: Agencia[]
 ): FilaRevisada[] {
   const porClave = new Map(existentes.map((a) => [claveAgencia(a.nombre), a]))
@@ -86,7 +94,8 @@ export function revisarFilas(
   return hoja.filas.map(({ fila, celdas }) => {
     const nombre = limpiarTexto(celdas[colNombre])
     const direccion = colDireccion === null ? '' : limpiarTexto(celdas[colDireccion])
-    const base = { fila, nombre, direccion, direccionAnterior: null }
+    const tipo = colTipo === null ? null : normalizarTipo(celdas[colTipo])
+    const base = { fila, nombre, direccion, tipo, direccionAnterior: null, tipoAnterior: undefined }
     if (!nombre) return { ...base, estado: 'vacia' as const }
     const clave = claveAgencia(nombre)
     if (vistas.has(clave)) return { ...base, estado: 'repetida' as const }
@@ -94,7 +103,14 @@ export function revisarFilas(
     const actual = porClave.get(clave)
     if (!actual) return { ...base, estado: 'nueva' as const }
     const cambiaDireccion = direccion !== '' && direccion !== (actual.direccion ?? '')
-    const estado: EstadoFila = !actual.activo ? 'reactiva' : cambiaDireccion ? 'actualiza' : 'igual'
-    return { ...base, estado, direccionAnterior: actual.direccion }
+    // Una celda de tipo vacía no borra el tipo guardado (igual que la dirección)
+    const cambiaTipo = tipo !== null && tipo !== actual.tipo_operacion
+    const estado: EstadoFila = !actual.activo ? 'reactiva' : cambiaDireccion || cambiaTipo ? 'actualiza' : 'igual'
+    return {
+      ...base,
+      estado,
+      direccionAnterior: actual.direccion,
+      tipoAnterior: cambiaTipo ? actual.tipo_operacion : undefined
+    }
   })
 }

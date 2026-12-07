@@ -7,6 +7,8 @@ import type { InventoryItem, ProductOption } from '../types'
 
 export type StockModalMode = 'ingreso' | 'conteo'
 
+type ExcedentePendiente = { id_excedente: number; cajas: number; fecha: string; numero_orden: string }
+
 type Props = {
   isOpen: boolean
   mode: StockModalMode
@@ -83,6 +85,8 @@ function StockForm({
   const [saving, setSaving] = useState(false)
   const [sugiriendo, setSugiriendo] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [pendientes, setPendientes] = useState<ExcedentePendiente[]>([])
+  const [excedenteId, setExcedenteId] = useState('')
 
   const onCloseRef = useRef(onClose)
   useEffect(() => {
@@ -104,6 +108,31 @@ function StockForm({
   const actual = inventory.find((i) => String(i.id_producto) === productId)
   const stockActual = Number(actual?.stock_real) || 0
 
+  // Excedentes anotados en recepción que esperan subirse al ERP
+  useEffect(() => {
+    if (mode !== 'ingreso' || modo !== 'PALETIZADO' || !warehouseId || !productId) return
+    let vivo = true
+    void supabase
+      .from('excedente_recepcion')
+      .select('id_excedente, cajas, fecha, orden_importacion(numero_orden)')
+      .eq('id_producto', Number(productId))
+      .eq('id_almacen', warehouseId)
+      .eq('estado', 'PENDIENTE_ERP')
+      .order('fecha')
+      .then(({ data }) => {
+        if (!vivo) return
+        setPendientes(
+          ((data ?? []) as unknown as { id_excedente: number; cajas: number; fecha: string; orden_importacion: { numero_orden: string } | null }[]).map(
+            (r) => ({ id_excedente: r.id_excedente, cajas: r.cajas, fecha: r.fecha, numero_orden: r.orden_importacion?.numero_orden ?? '' })
+          )
+        )
+      })
+    return () => {
+      vivo = false
+    }
+  }, [mode, modo, warehouseId, productId])
+  const excedente = pendientes.find((p) => String(p.id_excedente) === excedenteId) ?? null
+
   const nEmpaques = Math.max(0, Math.floor(Number(empaques) || 0))
   const nSueltas = Math.max(0, Math.floor(Number(sueltas) || 0))
   const paletaCompleta = modo === 'PALETIZADO' && tipoPaleta === 'COMPLETO'
@@ -114,7 +143,7 @@ function StockForm({
   const um = (producto?.unidad_medida || 'unidad').toLowerCase()
   const umPlural = ['unidad', 'und', 'u', 'un'].includes(um) ? 'unidades' : um.endsWith('s') ? um : `${um}${/[aeiou]$/.test(um) ? 's' : 'es'}`
 
-  const unidades = modo === 'SERIALIZADO' ? 1 : esSuelto ? Math.max(0, cantidadEntera) : paletaCompleta ? porPaleta * upc : nEmpaques * upc + nSueltas
+  const unidades = excedente ? excedente.cajas * upc : modo === 'SERIALIZADO' ? 1 : esSuelto ? Math.max(0, cantidadEntera) : paletaCompleta ? porPaleta * upc : nEmpaques * upc + nSueltas
   const diferencia = unidades - stockActual
 
   const singular = nombreEmpaque(tipo, 1)
@@ -134,6 +163,7 @@ function StockForm({
     }
     if (modo !== 'SERIALIZADO' && !producto.tiene_regla) return 'El producto no tiene regla de empaque. Complétala en Maestros y empaque.'
     if (modo === 'SERIALIZADO') return numeroSerie.trim() ? null : 'Escribe el número de serie.'
+    if (excedente) return null
     if (modo === 'PALETIZADO' && !uidTag.trim()) return 'Escribe o sugiere el código del tag RFID.'
     const necesitaCantidad = mode === 'ingreso' && !paletaCompleta
     if (necesitaCantidad && nEmpaques === 0 && nSueltas === 0) return `Indica al menos ${singular === 'caja' ? 'una' : 'un'} ${singular} o unidades sueltas.`
@@ -172,6 +202,35 @@ function StockForm({
         })
         if (rpcErr) throw rpcErr
         onSaved(`Guardaste el conteo de ${producto!.sku}: ${formatoNumero(Number(data?.stock_nuevo) || 0)} unidades.`)
+      } else if (excedente) {
+        // Excedente anotado: entra uniéndose al pucho y queda marcado como ingresado
+        const tags = uidTag
+          .split(/[\s,;]+/)
+          .map((t) => t.trim().toUpperCase())
+          .filter(Boolean)
+        const { data, error: rpcErr } = await supabase.rpc('ingresar_excedente_pendiente', {
+          p_id_excedente: excedente.id_excedente,
+          p_tags: tags,
+          p_motivo: motivo
+        })
+        if (rpcErr) throw rpcErr
+        onSaved(
+          `Ingresaste el excedente de la orden ${excedente.numero_orden}: ${describirPaletas(data?.paletas)} (+${formatoNumero(Number(data?.unidades) || 0)} u).`
+        )
+      } else if (modo === 'PALETIZADO' && tipoPaleta === 'PUCHO' && nSueltas === 0) {
+        // Un solo pucho por producto: si ya hay uno en el almacén, las cajas se le unen; el tag solo se usa si sobran
+        const { data, error: rpcErr } = await supabase.rpc('sumar_cajas_paletizado', {
+          p_id_producto: producto!.id_producto,
+          p_id_almacen: warehouseId,
+          p_cajas: nEmpaques,
+          p_tags: [uidTag.trim().toUpperCase()],
+          p_motivo: motivo
+        })
+        if (rpcErr) throw rpcErr
+        const detalle = describirPaletas(data?.paletas)
+        onSaved(
+          `Registraste el ingreso en ${warehouseName ?? 'el almacén'}: ${detalle} (+${formatoNumero(Number(data?.unidades) || 0)} u).`
+        )
       } else {
         const datos =
           modo === 'SERIALIZADO'
@@ -200,6 +259,19 @@ function StockForm({
     }
   }
 
+  function describirPaletas(raw: unknown) {
+    const paletas = (raw ?? []) as { uid_tag: string; cajas: number; tipo: string; unido: boolean }[]
+    return paletas
+      .map((p) =>
+        p.unido
+          ? `${p.cajas} ${plural} al pucho ${p.uid_tag}${p.tipo === 'COMPLETO' ? ', que queda como paleta completa' : ''}`
+          : p.tipo === 'COMPLETO'
+            ? `paleta completa ${p.uid_tag}`
+            : `pucho ${p.uid_tag} con ${p.cajas} ${plural}`
+      )
+      .join('; ')
+  }
+
   const sugerirTag = async () => {
     if (!warehouseId) return
     setSugiriendo(true)
@@ -213,6 +285,8 @@ function StockForm({
   const cambiarProducto = (id: string) => {
     setProductId(id)
     setError(null)
+    setPendientes([])
+    setExcedenteId('')
     const c = cantidadesDe(id)
     setEmpaques(c.empaques)
     setSueltas(c.sueltas)
@@ -225,7 +299,7 @@ function StockForm({
       : esSuelto
         ? `Se cuenta en ${umPlural}, en números enteros, en la zona de campo. Sin cajas, paletas ni tag.`
         : !producto?.tiene_regla
-        ? 'Falta la regla de empaque de este producto.'
+        ? 'Falta definir cómo viene paletizado este producto (Maestros y empaque).'
         : modo === 'PICKING_CAJA'
           ? `1 ${singular} = ${formatoNumero(upc)} u. Se controla por ${singular}, sin paletas ni tag.`
           : `1 ${singular} = ${formatoNumero(upc)} u y 1 paleta = ${porPaleta} ${plural} (${formatoNumero(porPaleta * upc)} u).`
@@ -276,14 +350,50 @@ function StockForm({
           </div>
 
           {/* Paletizado */}
-          {mode === 'ingreso' && modo === 'PALETIZADO' && (
+          {mode === 'ingreso' && modo === 'PALETIZADO' && pendientes.length > 0 && (
+            <label>
+              Excedente anotado en recepción
+              <select className="mp-select" value={excedenteId} onChange={(e) => setExcedenteId(e.target.value)}>
+                <option value="">No, es otro ingreso</option>
+                {pendientes.map((p) => (
+                  <option key={p.id_excedente} value={p.id_excedente}>
+                    Orden {p.numero_orden}: {p.cajas} {nombreEmpaque(tipo, p.cajas)}, anotado el {new Date(p.fecha).toLocaleDateString('es-PE')}
+                  </option>
+                ))}
+              </select>
+              <span className="us-help">
+                {excedente
+                  ? `Entran ${excedente.cajas} ${nombreEmpaque(tipo, excedente.cajas)}: se unen al pucho y el excedente queda como ingresado.`
+                  : `Hay ${pendientes.length} excedente${pendientes.length === 1 ? '' : 's'} pendiente${pendientes.length === 1 ? '' : 's'} de subir al ERP. Elígelo si es lo que ingresas ahora.`}
+              </span>
+            </label>
+          )}
+
+          {mode === 'ingreso' && modo === 'PALETIZADO' && excedente && (
+            <label>
+              Códigos del tag RFID, si se forman paletas nuevas
+              <span className="us-password">
+                <input
+                  value={uidTag}
+                  onChange={(e) => setUidTag(e.target.value.toUpperCase())}
+                  placeholder={`${warehousePrefix ?? 'TAG'}00001, ${warehousePrefix ?? 'TAG'}00002`}
+                />
+                <button type="button" className="btn-detail" onClick={() => void sugerirTag()} disabled={sugiriendo}>
+                  {sugiriendo ? 'Buscando…' : 'Sugerir el siguiente'}
+                </button>
+              </span>
+              <span className="us-help">Si todo cabe en el pucho que ya existe, no se usa ninguno. Varios códigos, separados por coma.</span>
+            </label>
+          )}
+
+          {mode === 'ingreso' && modo === 'PALETIZADO' && !excedente && (
             <>
               <fieldset className="mc-modes st-two">
                 <legend>Qué llega</legend>
                 {(
                   [
                     ['COMPLETO', 'Paleta completa', `${porPaleta} ${plural} ${cerradas}, ${formatoNumero(porPaleta * upc)} u`],
-                    ['PUCHO', 'Pucho', `Menos de ${porPaleta} ${plural}; máximo 1 pucho por producto`]
+                    ['PUCHO', 'Pucho', `Menos de ${porPaleta} ${plural}; si ya hay un pucho, se le unen`]
                   ] as const
                 ).map(([valor, titulo, texto]) => (
                   <label key={valor} className={`mc-mode${tipoPaleta === valor ? ' is-selected' : ''}`}>

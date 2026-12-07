@@ -1,6 +1,14 @@
 export type CriticalStatus = 'CRITICO' | 'REORDEN' | 'OPTIMO'
 
-export type ColumnDisplayFormat = 'entero' | 'decimal' | 'moneda_pen' | 'moneda_usd' | 'porcentaje'
+export type ColumnDisplayFormat = 'entero' | 'decimal' | 'moneda_pen' | 'moneda_usd' | 'porcentaje' | 'texto'
+
+/** Columnas fijas de la matriz que cada plantilla puede renombrar u ocultar. */
+export type StandardColumnId = 'stock_min' | 'seguridad' | 'stock_min_f' | 'stock_min_redondeado' | 'compra_sugerida' | 'meses_duracion'
+
+export interface StandardColumnConfig {
+  nombre?: string
+  visible?: boolean
+}
 
 export interface CustomProjectionColumn {
   id: string
@@ -32,6 +40,41 @@ export interface ProjectionTemplate {
   mes_fin_promedio?: string | null
   ignorar_meses_cero?: boolean
   activo: boolean
+  /** Almacén al que pertenece la plantilla (se propone sola al crear una orden para ese almacén). */
+  id_almacen?: number | null
+  /** Nombre y visibilidad de las columnas fijas. */
+  columnas_estandar?: Partial<Record<StandardColumnId, StandardColumnConfig>>
+  /** Unidad con que se muestra el lead time; lead_time_meses siempre se guarda en meses. */
+  lead_time_unidad?: 'MESES' | 'DIAS'
+}
+
+/**
+ * Columnas y fórmulas de UNA orden. Al crear la orden se copian de la plantilla;
+ * desde ahí la orden las cambia sin tocar la plantilla (y la plantilla puede cambiar sin tocar órdenes ya creadas).
+ * Se guarda en orden_importacion.snapshot_proyeccion.config.
+ */
+export const CAMPOS_CONFIG_ORDEN = [
+  'lead_time_meses',
+  'lead_time_unidad',
+  'seguridad_pct',
+  'factor_compra',
+  'dias_por_mes',
+  'formula_stock_min',
+  'formula_seguridad',
+  'formula_stock_min_f',
+  'formula_stock_redondeado',
+  'formula_compra',
+  'formula_meses_duracion',
+  'columnas_personalizadas',
+  'columnas_estandar'
+] as const
+
+export type OrderColumnsConfig = Pick<ProjectionTemplate, (typeof CAMPOS_CONFIG_ORDEN)[number]>
+
+/** Copia (sin referencias compartidas) de las columnas y fórmulas de una plantilla. */
+export function configDePlantilla(tpl: ProjectionTemplate): OrderColumnsConfig {
+  const copia = Object.fromEntries(CAMPOS_CONFIG_ORDEN.map((k) => [k, tpl[k]]))
+  return JSON.parse(JSON.stringify(copia)) as OrderColumnsConfig
 }
 
 export interface ProjectionItem {
@@ -68,7 +111,7 @@ export interface CalculatedProjectionRow {
   texto_duracion: string
   fecha_quiebre: string
   estado_critico: CriticalStatus
-  valores_personalizados?: Record<string, number>
+  valores_personalizados?: Record<string, number | string>
   promedio_manual?: number | null
   stock_min_redondeado_manual?: number | null
 }
@@ -165,6 +208,8 @@ export interface ProjectionOrderSnapshot {
   items?: ProjectionItem[]
   calculatedRows?: CalculatedProjectionRow[]
   customColumns?: CustomProjectionColumn[]
+  /** Columnas y fórmulas propias de la orden (copia de la plantilla al crearla). */
+  config?: OrderColumnsConfig | null
   warehousePrefix?: string
   total_paletas_completas?: number
   total_puchos?: number

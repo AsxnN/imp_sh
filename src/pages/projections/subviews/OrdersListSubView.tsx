@@ -6,6 +6,8 @@ interface OrdersListSubViewProps {
   templates: ProjectionTemplate[]
   onSelectOrder: (order: ProjectionOrder) => void
   onCreateOrderClick: () => void
+  /** Va a la vista de plantillas (encabezados con fórmulas que se copian a cada orden nueva). */
+  onOpenTemplates?: () => void
   onDeleteOrder: (id_orden: number) => Promise<void>
   onOpenReceptions?: () => void
   onOpenPackingPlan?: (order: ProjectionOrder) => void
@@ -33,6 +35,7 @@ export function OrdersListSubView({
   templates,
   onSelectOrder,
   onCreateOrderClick,
+  onOpenTemplates,
   onDeleteOrder,
   onOpenReceptions,
   onOpenPackingPlan,
@@ -40,11 +43,8 @@ export function OrdersListSubView({
 }: OrdersListSubViewProps) {
   const [searchTerm, setSearchTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState<'TODAS' | ProjectionOrderStatus>('TODAS')
-  const [templateFilter, setTemplateFilter] = useState('TODAS')
   const [deleting, setDeleting] = useState<ProjectionOrder | null>(null)
   const [deletingBusy, setDeletingBusy] = useState(false)
-
-  const plantillaNombre = (id?: number | null) => templates.find((t) => t.id_plantilla === id)?.nombre ?? 'Sin plantilla'
 
   const conteo = useMemo(() => {
     const c: Record<ProjectionOrderStatus, number> = { BORRADOR: 0, FALTA_APROBACION: 0, TRANSITO: 0, RECIBIDA: 0 }
@@ -61,12 +61,11 @@ export function OrdersListSubView({
         if (!texto.includes(term)) return false
       }
       if (statusFilter !== 'TODAS' && ord.estado !== statusFilter) return false
-      if (templateFilter !== 'TODAS' && String(ord.id_plantilla) !== templateFilter) return false
       return true
     })
-  }, [orders, searchTerm, statusFilter, templateFilter])
+  }, [orders, searchTerm, statusFilter])
 
-  const hayFiltros = searchTerm.trim() !== '' || statusFilter !== 'TODAS' || templateFilter !== 'TODAS'
+  const hayFiltros = searchTerm.trim() !== '' || statusFilter !== 'TODAS'
 
   const confirmarEliminar = async () => {
     if (!deleting) return
@@ -89,6 +88,11 @@ export function OrdersListSubView({
           </p>
         </div>
         <div className="page-head-actions">
+          {onOpenTemplates && (
+            <button type="button" className="button secondary" onClick={onOpenTemplates}>
+              Plantillas
+            </button>
+          )}
           <button type="button" className="button" onClick={onCreateOrderClick} disabled={templates.length === 0}>
             Nueva orden
           </button>
@@ -136,21 +140,6 @@ export function OrdersListSubView({
           placeholder="Buscar por n.° de orden, descripción, proveedor u OC del ERP"
           aria-label="Buscar orden"
         />
-        {templates.length > 1 && (
-          <select
-            className="mp-select"
-            value={templateFilter}
-            onChange={(e) => setTemplateFilter(e.target.value)}
-            aria-label="Plantilla"
-          >
-            <option value="TODAS">Todas las plantillas</option>
-            {templates.map((t) => (
-              <option key={t.id_plantilla} value={String(t.id_plantilla)}>
-                {t.nombre}
-              </option>
-            ))}
-          </select>
-        )}
         {hayFiltros && (
           <button
             type="button"
@@ -158,7 +147,6 @@ export function OrdersListSubView({
             onClick={() => {
               setSearchTerm('')
               setStatusFilter('TODAS')
-              setTemplateFilter('TODAS')
             }}
           >
             Quitar filtros
@@ -208,7 +196,6 @@ export function OrdersListSubView({
                     </td>
                     <td>
                       <span className="mp-main">{ord.proveedor?.razon_social || <span className="loc-warn">Por definir</span>}</span>
-                      <span className="mp-sub">{plantillaNombre(ord.id_plantilla)}</span>
                     </td>
                     <td>
                       <span className="mp-main">

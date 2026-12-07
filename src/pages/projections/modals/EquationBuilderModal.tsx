@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState, type ClipboardEvent } from 'react'
 import { useEscape } from '../../../lib/useEscape'
 import { projectionFormulaEngine, type FormulaEvaluationContext } from '../../../services/projectionFormulaEngine'
 import type {
@@ -7,7 +7,8 @@ import type {
   ColumnDisplayFormat,
   ProjectionTemplate
 } from '../../../types/projections'
-import { FORMATOS, FormulaInput, PresetList, SimulationTable, TokenPicker, formatearValor } from './FormulaParts'
+import { FORMATOS, PresetList, SimulationTable, TokenPicker, formatearValor } from './FormulaParts'
+import { DATOS_FILA, aNombres, aVariables, desdeExcel, diccionarioDe, pareceExcel } from '../templateHeaders'
 
 interface EquationBuilderModalProps {
   isOpen: boolean
@@ -22,7 +23,8 @@ interface EquationBuilderModalProps {
   setDraftCustomName: (name: string) => void
   draftCustomFormat: ColumnDisplayFormat
   setDraftCustomFormat: (fmt: ColumnDisplayFormat) => void
-  onInsertToken: (token: string) => void
+  /** Ya no se usa: el editor inserta en el cursor con nombres de columnas. */
+  onInsertToken?: (token: string) => void
   formulaValidation: { valid: boolean; error?: string }
   simulationSampleRows: CalculatedProjectionRow[]
   isSavingFormula: boolean
@@ -56,7 +58,6 @@ function EquationForm({
   setDraftCustomName,
   draftCustomFormat,
   setDraftCustomFormat,
-  onInsertToken,
   formulaValidation,
   simulationSampleRows,
   isSavingFormula,
@@ -70,7 +71,11 @@ function EquationForm({
   })
 
   const cfg = projectionFormulaEngine.getColumnEquationConfig(selectedColumnForEquation, activeTemplate)
-  const columnas = [...ESTANDAR, ...(activeTemplate.columnas_personalizadas?.map((c) => c.id) || [])]
+  const enUso = projectionFormulaEngine.columnasDelSistemaEnUso(activeTemplate)
+  const columnas = [
+    ...ESTANDAR.filter((k) => enUso.includes(k as (typeof enUso)[number])),
+    ...(activeTemplate.columnas_personalizadas?.map((c) => c.id) || [])
+  ]
   const cambiado = draftFormula.trim() !== cfg.currentFormula.trim()
   const nombreColumna = draftCustomName || cfg.label
 
@@ -114,7 +119,62 @@ function EquationForm({
     }
   })
 
-  const variables = cfg.availableVariables.map((v) => ({ token: v.token, label: v.label || v.token }))
+  // La fórmula se escribe con nombres de columnas ([Stock mínimo]); la orden la guarda con sus códigos
+  const unidad = activeTemplate.lead_time_unidad
+  const dic = diccionarioDe(activeTemplate, cfg.isCustom && draftCustomName ? { [cfg.key]: draftCustomName } : {})
+  const [texto, setTexto] = useState(() => aNombres(draftFormula, dic))
+  const [avisos, setAvisos] = useState<string[]>([])
+  const convertida = aVariables(texto, dic)
+  const formulaRef = useRef<HTMLTextAreaElement>(null)
+  /** Lo último que este editor mandó como fórmula; otro valor significa que cambió desde fuera. */
+  const enviada = useRef(draftFormula)
+
+  // Si la fórmula cambia desde fuera (otra columna, una sugerencia, volver a la original), se vuelve a mostrar con nombres
+  useEffect(() => {
+    if (draftFormula !== enviada.current) {
+      enviada.current = draftFormula
+      setTexto(aNombres(draftFormula, dic))
+      setAvisos([])
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftFormula])
+
+  function cambiarTexto(t: string) {
+    setTexto(t)
+    const r = aVariables(t, dic)
+    enviada.current = r.error ? '' : r.formula
+    setDraftFormula(enviada.current)
+  }
+
+  function insertar(trozo: string) {
+    const el = formulaRef.current
+    const ini = el?.selectionStart ?? texto.length
+    const fin = el?.selectionEnd ?? texto.length
+    cambiarTexto(texto.slice(0, ini) + trozo + texto.slice(fin))
+    requestAnimationFrame(() => {
+      el?.focus()
+      el?.setSelectionRange(ini + trozo.length, ini + trozo.length)
+    })
+  }
+
+  function pegar(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const pegado = e.clipboardData.getData('text')
+    if (!pareceExcel(pegado)) return
+    e.preventDefault()
+    const r = desdeExcel(pegado, unidad)
+    insertar(r.texto)
+    setAvisos(['Se convirtió la fórmula de Excel.', ...r.avisos])
+  }
+
+  const errorTexto = texto.trim() ? convertida.error : null
+  const validacion = errorTexto ? { valid: false, error: errorTexto } : formulaValidation
+  const nombresDe = (tokens: string[]) => tokens.map((t) => dic.nombreDe.get(t)).filter((n): n is string => Boolean(n))
+  const variables = [
+    ...DATOS_FILA.map((d) => d.nombre),
+    ...nombresDe(cfg.availableVariables.map((v) => v.token).filter((t) => !DATOS_FILA.some((d) => d.token === t)))
+  ]
+    .filter((n, i, a) => a.indexOf(n) === i)
+    .map((n) => ({ token: `[${n}]`, label: n }))
 
   return (
     <div className="modal-overlay" onClick={() => !isSavingFormula && !confirmarBorrado && onClose()}>
@@ -186,14 +246,39 @@ function EquationForm({
             </div>
           )}
 
-          <PresetList presets={cfg.presets} current={draftFormula} onPick={setDraftFormula} />
-          <TokenPicker variables={variables} onInsert={onInsertToken} />
-          <FormulaInput
-            value={draftFormula}
-            onChange={setDraftFormula}
-            validation={formulaValidation}
-            placeholder="STOCK_REDONDEADO * FACTOR_COMPRA"
+          <PresetList
+            presets={cfg.presets}
+            current={draftFormula}
+            onPick={setDraftFormula}
+            mostrar={(f) => aNombres(f, dic)}
           />
+          <TokenPicker variables={variables} onInsert={insertar} />
+          <label className="ct-full">
+            Fórmula
+            <textarea
+              ref={formulaRef}
+              rows={2}
+              className={`fx-input th-formula${validacion.valid ? '' : ' is-invalid'}`}
+              value={texto}
+              onChange={(e) => {
+                cambiarTexto(e.target.value)
+                if (avisos.length) setAvisos([])
+              }}
+              onPaste={pegar}
+              placeholder="[Stock objetivo] * [Factor de compra]"
+              aria-invalid={!validacion.valid}
+              aria-describedby="fx-validation"
+              spellCheck={false}
+            />
+            <span id="fx-validation" className={`pf-level ${validacion.valid ? 'is-success' : 'is-danger'}`}>
+              {validacion.valid ? 'La fórmula es válida' : validacion.error || 'La fórmula tiene un error'}
+            </span>
+            {avisos.length > 0 && (
+              <span className="th-avisos" role="status">
+                {avisos.join(' ')}
+              </span>
+            )}
+          </label>
           <SimulationTable columns={['Promedio', 'Stock real', 'Redondeado']} rows={filas} resultLabel={cfg.headerTitle} />
 
           {confirmarBorrado ? (
@@ -241,7 +326,7 @@ function EquationForm({
               <button
                 type="button"
                 className="button"
-                disabled={!formulaValidation.valid || isSavingFormula || (!cambiado && !cfg.isCustom)}
+                disabled={!validacion.valid || isSavingFormula || (!cambiado && !cfg.isCustom)}
                 onClick={() => void onApplyEquation()}
               >
                 {isSavingFormula ? 'Aplicando…' : !cambiado && !cfg.isCustom ? 'Sin cambios' : 'Aplicar a toda la columna'}

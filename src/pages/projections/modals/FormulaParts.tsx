@@ -7,7 +7,8 @@ export const FORMATOS: Array<[ColumnDisplayFormat, string]> = [
   ['decimal', 'Número con decimales (1,000.50)'],
   ['moneda_pen', 'Soles (S/ 1,000)'],
   ['moneda_usd', 'Dólares ($ 1,000)'],
-  ['porcentaje', 'Porcentaje (15 %)']
+  ['porcentaje', 'Porcentaje (15 %)'],
+  ['texto', 'Texto (REPONER, BIEN…)']
 ]
 
 export function formatearValor(val: number, formato?: ColumnDisplayFormat): string {
@@ -34,7 +35,18 @@ export interface Preset {
   formula: string
 }
 
-export function PresetList({ presets, current, onPick }: { presets: Preset[]; current: string; onPick: (f: string) => void }) {
+export function PresetList({
+  presets,
+  current,
+  onPick,
+  mostrar = (f) => f
+}: {
+  presets: Preset[]
+  current: string
+  onPick: (f: string) => void
+  /** Cómo se muestra la fórmula (con nombres de columnas). */
+  mostrar?: (f: string) => string
+}) {
   if (presets.length === 0) return null
   return (
     <fieldset className="fx-group">
@@ -52,7 +64,7 @@ export function PresetList({ presets, current, onPick }: { presets: Preset[]; cu
             >
               <span className="fx-preset-title">{p.label}</span>
               <span className="fx-preset-text">{p.description}</span>
-              <code className="fx-code">{p.formula}</code>
+              <code className="fx-code">{mostrar(p.formula)}</code>
             </button>
           )
         })}
@@ -61,7 +73,7 @@ export function PresetList({ presets, current, onPick }: { presets: Preset[]; cu
   )
 }
 
-const OPERADORES = ['+', '-', '*', '/', '(', ')', 'MAX(', 'MIN(', 'ROUND(', 'CEIL(', 'FLOOR(']
+const OPERADORES = ['+', '-', '*', '/', '(', ')', ';', 'SI(', 'Y(', 'O(', 'REDONDEAR.MAS(', 'REDONDEAR(', 'MAX(', 'MIN(']
 
 export function TokenPicker({
   variables,

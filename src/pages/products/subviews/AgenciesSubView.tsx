@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { logCatalogChange } from '../../../lib/audit'
-import { agenciaService, claveAgencia, limpiarTexto, type Agencia } from '../../../services/agenciaService'
+import {
+  agenciaService,
+  claveAgencia,
+  limpiarTexto,
+  TIPOS_OPERACION,
+  type Agencia,
+  type TipoOperacion
+} from '../../../services/agenciaService'
 import { AgencyImportModal } from '../AgencyImportModal'
 
 type Props = {
@@ -9,6 +16,8 @@ type Props = {
 }
 
 type Filtro = 'activas' | 'inactivas' | 'todas'
+/** '' = todos los tipos; 'SIN' = agencias sin tipo de operación */
+type FiltroTipo = '' | 'SIN' | TipoOperacion
 
 const PAGINA = 100
 const n = (v: number) => v.toLocaleString('es-PE')
@@ -18,12 +27,14 @@ export function AgenciesSubView({ onError, onNotice }: Props) {
   const [loading, setLoading] = useState(true)
   const [busqueda, setBusqueda] = useState('')
   const [filtro, setFiltro] = useState<Filtro>('activas')
+  const [filtroTipo, setFiltroTipo] = useState<FiltroTipo>('')
   const [limite, setLimite] = useState(PAGINA)
   const [importando, setImportando] = useState(false)
 
   const [editing, setEditing] = useState<Agencia | null>(null)
   const [nombre, setNombre] = useState('')
   const [direccion, setDireccion] = useState('')
+  const [tipo, setTipo] = useState<TipoOperacion | ''>('')
   const [saving, setSaving] = useState(false)
   const [togglingId, setTogglingId] = useState<number | null>(null)
 
@@ -51,9 +62,10 @@ export function AgenciesSubView({ onError, onNotice }: Props) {
       agencias.filter(
         (a) =>
           (filtro === 'todas' || (filtro === 'activas' ? a.activo : !a.activo)) &&
+          (!filtroTipo || (filtroTipo === 'SIN' ? !a.tipo_operacion : a.tipo_operacion === filtroTipo)) &&
           (!q || claveAgencia(a.nombre).includes(q) || claveAgencia(a.direccion ?? '').includes(q))
       ),
-    [agencias, filtro, q]
+    [agencias, filtro, filtroTipo, q]
   )
 
   // Aviso en vivo si el nombre ya lo usa otra agencia
@@ -67,6 +79,7 @@ export function AgenciesSubView({ onError, onNotice }: Props) {
     setEditing(a)
     setNombre(a.nombre)
     setDireccion(a.direccion ?? '')
+    setTipo(a.tipo_operacion ?? '')
     onError(null)
   }
 
@@ -74,6 +87,7 @@ export function AgenciesSubView({ onError, onNotice }: Props) {
     setEditing(null)
     setNombre('')
     setDireccion('')
+    setTipo('')
   }
 
   async function guardar(e: FormEvent<HTMLFormElement>) {
@@ -82,13 +96,15 @@ export function AgenciesSubView({ onError, onNotice }: Props) {
     setSaving(true)
     onError(null)
     try {
-      const guardada = await agenciaService.guardar({ nombre, direccion }, editing?.id_agencia)
+      const guardada = await agenciaService.guardar({ nombre, direccion, tipo_operacion: tipo || null }, editing?.id_agencia)
       await logCatalogChange({
         tabla: 'agencia',
         operacion: editing ? 'UPDATE' : 'INSERT',
         id_registro: guardada.id_agencia,
-        datos_anteriores: editing ? { nombre: editing.nombre, direccion: editing.direccion } : null,
-        datos_nuevos: { nombre: guardada.nombre, direccion: guardada.direccion }
+        datos_anteriores: editing
+          ? { nombre: editing.nombre, direccion: editing.direccion, tipo_operacion: editing.tipo_operacion }
+          : null,
+        datos_nuevos: { nombre: guardada.nombre, direccion: guardada.direccion, tipo_operacion: guardada.tipo_operacion }
       })
       onNotice(editing ? `Guardaste los cambios de ${guardada.nombre}.` : `Agregaste la agencia ${guardada.nombre}.`)
       limpiarFormulario()
@@ -175,6 +191,23 @@ export function AgenciesSubView({ onError, onNotice }: Props) {
                 </button>
               ))}
             </div>
+            <select
+              className="mp-select"
+              aria-label="Tipo de operación"
+              value={filtroTipo}
+              onChange={(e) => {
+                setFiltroTipo(e.target.value as FiltroTipo)
+                setLimite(PAGINA)
+              }}
+            >
+              <option value="">Todos los tipos</option>
+              {TIPOS_OPERACION.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+              <option value="SIN">Sin tipo</option>
+            </select>
           </div>
 
           {loading ? (
@@ -197,6 +230,7 @@ export function AgenciesSubView({ onError, onNotice }: Props) {
                   <thead>
                     <tr>
                       <th scope="col">Agencia</th>
+                      <th scope="col">Tipo de operación</th>
                       <th scope="col">Dirección</th>
                       <th scope="col">
                         <span className="visually-hidden">Acciones</span>
@@ -210,6 +244,7 @@ export function AgenciesSubView({ onError, onNotice }: Props) {
                           <span className="mp-main">{a.nombre}</span>
                           {!a.activo && <span className="mc-tag">Inactiva</span>}
                         </td>
+                        <td className={a.tipo_operacion ? undefined : 'ct-muted'}>{a.tipo_operacion ?? 'Sin tipo'}</td>
                         <td className={a.direccion ? undefined : 'ct-muted'}>{a.direccion || 'Sin dirección'}</td>
                         <td className="ag-actions">
                           <button type="button" className="btn-detail" onClick={() => empezarEdicion(a)}>
@@ -268,6 +303,17 @@ export function AgenciesSubView({ onError, onNotice }: Props) {
               placeholder="Ej. Av. Ferrocarril 1035, Huancayo"
             />
             <span className="ms-field-help">Se muestra al elegir la agencia en un despacho.</span>
+          </label>
+          <label>
+            Tipo de operación
+            <select value={tipo} onChange={(e) => setTipo(e.target.value as TipoOperacion | '')}>
+              <option value="">Sin tipo</option>
+              {TIPOS_OPERACION.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
           </label>
           <div className="mc-form-actions">
             <button className="button" type="submit" disabled={saving || !limpiarTexto(nombre) || Boolean(duplicada)}>

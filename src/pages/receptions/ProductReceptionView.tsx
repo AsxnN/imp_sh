@@ -2,6 +2,7 @@ import { useState, useMemo } from 'react'
 import type { ImportOrder, ImportOrderDetail, OrderReceptionState } from '../../types/receptions'
 import type { WarehouseOption } from '../../services/receptionService'
 import type { OrderPackingPlan, PalletTagItem } from '../../services/packingListService'
+import type { ExcessPallet, ExcessRecord } from '../../services/orderReceptionService'
 import { PalletStickerModal, type PalletStickerData } from '../../components/PalletStickerModal'
 
 interface Props {
@@ -16,7 +17,16 @@ interface Props {
     cajas: number
     unidades: number
     codigo_barras?: string
-  }) => Promise<{ uid_tag: string; cajas: number; unidades: number }>
+  }) => Promise<{ uid_tag: string; cajas: number; unidades: number; unido_a?: string | null; completada?: boolean }>
+  /** Excedentes anotados de este producto en la orden */
+  excedentes?: ExcessRecord[]
+  /** Excedente: ingresarlo ahora (se sube al ERP en ese momento) o solo anotarlo para subirlo después */
+  onRegisterExcess?: (payload: { cajas: number; ingresar: boolean; tags: string[] }) => Promise<{
+    estado: 'INGRESADO' | 'PENDIENTE_ERP'
+    cajas: number
+    unidades: number
+    paletas: ExcessPallet[]
+  }>
   onBack: () => void
 }
 
@@ -27,12 +37,16 @@ export function ProductReceptionView({
   receptionState,
   packingPlan,
   onConfirmPallet,
+  excedentes = [],
+  onRegisterExcess,
   onBack
 }: Props) {
   const product = orderDetail.producto
   const regla = product?.regla_empaque
-  const unidadesPorCaja = regla?.unidades_por_caja || 50
-  const cajasPorPaleta = regla?.cajas_por_paleta || 40
+  // Sin regla el producto está "paletizado por definir": se anota primero en el packing list de la orden
+  const sinEmpaque = !regla?.unidades_por_caja || !regla?.cajas_por_paleta
+  const unidadesPorCaja = regla?.unidades_por_caja || 0
+  const cajasPorPaleta = regla?.cajas_por_paleta || 0
 
   const isOrderLiquidated = order.estado === 'RECIBIDA' || receptionState.estado_recepcion === 'LIQUIDADA'
 
@@ -45,10 +59,6 @@ export function ProductReceptionView({
   const productSeparatedTags: PalletTagItem[] = useMemo(() => {
     return productPlan?.paletas || []
   }, [productPlan])
-
-  const contingencyTags: PalletTagItem[] = useMemo(() => {
-    return packingPlan?.etiquetas_reserva || []
-  }, [packingPlan])
 
   // Conjunto de códigos ya utilizados en esta orden
   const usedTagsSet = useMemo(() => {
@@ -65,13 +75,21 @@ export function ProductReceptionView({
     return productSeparatedTags.filter((t) => !usedTagsSet.has(t.uid_tag.trim().toUpperCase()))
   }, [productSeparatedTags, usedTagsSet])
 
-  // Etiquetas de reserva aún disponibles
-  const availableContingencyTags = useMemo(() => {
-    return contingencyTags.filter((t) => !usedTagsSet.has(t.uid_tag.trim().toUpperCase()))
-  }, [contingencyTags, usedTagsSet])
+  // Códigos de contingencia libres: solo los usa el excedente, cuando de él salen paletas o un pucho nuevo
+  const contingenciaLibre = useMemo(
+    () =>
+      (packingPlan?.etiquetas_reserva || [])
+        .filter((t) => !t.liberado && !usedTagsSet.has(t.uid_tag.trim().toUpperCase()))
+        .map((t) => t.uid_tag.trim().toUpperCase()),
+    [packingPlan, usedTagsSet]
+  )
 
-  // Regla: la contingencia solo se habilita cuando el lote separado del producto se agotó
-  const contingenciaHabilitada = availableProductTags.length === 0
+  // Excedente
+  const [excesoCajas, setExcesoCajas] = useState<string>('')
+  const [excesoIngresar, setExcesoIngresar] = useState<boolean>(true)
+  const [guardandoExceso, setGuardandoExceso] = useState(false)
+  const [excesoError, setExcesoError] = useState<string | null>(null)
+  const [excesoOk, setExcesoOk] = useState<string | null>(null)
 
   // 2. Estado del formulario de ingreso de paleta
   const [selectedTagValue, setSelectedTagValue] = useState<string>('')
@@ -137,31 +155,12 @@ export function ProductReceptionView({
       }
     }
 
-    // ¿Es un código de contingencia/reserva de Operaciones?
-    const isContingency = contingencyTags.some(
-      (t) => t.uid_tag.trim().toUpperCase() === activeCodeToValidate
-    )
-    if (isContingency) {
-      if (!contingenciaHabilitada) {
-        const pendientes = availableProductTags.length
-        return {
-          valid: false,
-          reason: `El código [${activeCodeToValidate}] es de contingencia y todavía no se puede usar. Primero termina el lote separado de este producto: ${pendientes === 1 ? 'queda 1 código' : `quedan ${pendientes} códigos`} (siguiente: ${availableProductTags[0].uid_tag}).`
-        }
-      }
-      return {
-        valid: true,
-        type: 'CONTINGENCIA' as const,
-        label: 'Etiqueta de reserva para excedentes de Operaciones'
-      }
-    }
-
-    // Si no está en ninguno: BLOQUEO ESTRICTO
+    // Si no está en el lote del producto: BLOQUEO ESTRICTO
     return {
       valid: false,
-      reason: `El código [${activeCodeToValidate}] no pertenece a los códigos separados para este producto ni a las etiquetas de reserva de esta orden.`
+      reason: `El código [${activeCodeToValidate}] no pertenece al lote separado para este producto en esta orden.`
     }
-  }, [activeCodeToValidate, usedTagsSet, productSeparatedTags, contingencyTags, contingenciaHabilitada, availableProductTags])
+  }, [activeCodeToValidate, usedTagsSet, productSeparatedTags])
 
   // Al elegir del desplegable de códigos pendientes
   const handleSelectDropdownCode = (val: string) => {
@@ -233,8 +232,14 @@ export function ProductReceptionView({
         unidades: calculatedUnits
       })
 
+      const unidos = registrada.unido_a
+        ? registrada.uid_tag === registrada.unido_a
+          ? `Las ${registrada.cajas} cajas se unieron al pucho ${registrada.unido_a} del almacén${registrada.completada ? ', que ahora es una paleta completa' : ''}. El tag ${activeCodeToValidate} queda libre.`
+          : `Se completó el pucho ${registrada.unido_a} del almacén y el resto quedó como pucho nuevo en ${registrada.uid_tag}.`
+        : null
       setFormSuccess(
-        `Paleta ${registrada.uid_tag} registrada en la orden ${order.numero_orden}: ${registrada.cajas} cajas, ${registrada.unidades.toLocaleString('es-PE')} unidades.`
+        unidos ??
+          `Paleta ${registrada.uid_tag} registrada en la orden ${order.numero_orden}: ${registrada.cajas} cajas, ${registrada.unidades.toLocaleString('es-PE')} unidades.`
       )
       // Limpiar selección para la siguiente paleta
       setSelectedTagValue('')
@@ -245,6 +250,39 @@ export function ProductReceptionView({
       setFormError(err.message || 'Error al recepcionar la paleta en el sistema.')
     } finally {
       setIsSubmitting(false)
+    }
+  }
+
+  // Registrar el excedente: entra ahora al stock o queda anotado para subirlo al ERP después
+  const nExceso = /^\d+$/.test(excesoCajas.trim()) ? parseInt(excesoCajas, 10) : 0
+  const handleRegistrarExceso = async () => {
+    if (!onRegisterExcess) return
+    setExcesoError(null)
+    setExcesoOk(null)
+    if (nExceso <= 0) {
+      setExcesoError('Indica cuántas cajas llegaron de más, en números enteros.')
+      return
+    }
+    setGuardandoExceso(true)
+    try {
+      const res = await onRegisterExcess({ cajas: nExceso, ingresar: excesoIngresar, tags: contingenciaLibre })
+      if (res.estado === 'PENDIENTE_ERP') {
+        setExcesoOk(
+          `Anotaste ${num(res.cajas)} cajas de más (${num(res.unidades)} u). Cuando se suban al ERP, ingrésalas en Inventario: se unen al pucho del almacén.`
+        )
+      } else {
+        const partes = res.paletas.map((p) =>
+          p.unido
+            ? `${num(p.cajas)} cajas al pucho ${p.uid_tag}${p.tipo === 'COMPLETO' ? ', que queda como paleta completa' : ''}`
+            : `${p.tipo === 'COMPLETO' ? 'paleta completa' : 'pucho nuevo'} ${p.uid_tag} con ${num(p.cajas)} cajas`
+        )
+        setExcesoOk(`Ingresaste ${num(res.cajas)} cajas de más (${num(res.unidades)} u): ${partes.join('; ')}.`)
+      }
+      setExcesoCajas('')
+    } catch (err: any) {
+      setExcesoError(err.message || 'No se pudo registrar el excedente.')
+    } finally {
+      setGuardandoExceso(false)
     }
   }
 
@@ -292,7 +330,7 @@ export function ProductReceptionView({
               )}
             </li>
             <li>
-              {unidadesPorCaja} u por caja, {cajasPorPaleta} cajas por paleta
+              {sinEmpaque ? <span className="loc-warn">Paletizado por definir</span> : `${unidadesPorCaja} u por caja, ${cajasPorPaleta} cajas por paleta`}
             </li>
           </ul>
         </div>
@@ -345,8 +383,21 @@ export function ProductReceptionView({
         </div>
       </dl>
 
+      {!isOrderLiquidated && sinEmpaque && (
+        <section className="mi-step rc-register" aria-labelledby="rc-register-title">
+          <h2 id="rc-register-title" className="mi-step-title">
+            Registrar una paleta
+          </h2>
+          <p className="mi-alert is-warning" role="status">
+            Este producto aún no tiene su paletizado. Abre una caja, anota unidades por caja, cajas por cama y camas por
+            paleta en el packing list de la orden {order.numero_orden} (Atención requerida) y ahí se separan sus códigos.
+            Luego vuelve aquí para registrar sus paletas.
+          </p>
+        </section>
+      )}
+
       {/* Registro de paleta */}
-      {!isOrderLiquidated && (
+      {!isOrderLiquidated && !sinEmpaque && (
         <section className="mi-step rc-register" aria-labelledby="rc-register-title">
           <h2 id="rc-register-title" className="mi-step-title">
             Registrar una paleta
@@ -396,30 +447,17 @@ export function ProductReceptionView({
                       ))}
                     </optgroup>
                   )}
-                  {contingenciaHabilitada && availableContingencyTags.length > 0 && (
-                    <optgroup label={`De reserva para excedentes (${availableContingencyTags.length})`}>
-                      {availableContingencyTags.map((t) => (
-                        <option key={t.uid_tag} value={t.uid_tag}>
-                          {t.uid_tag}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
                 </select>
               </label>
 
               <p id="rc-tag-help" className={`rc-tag-help${codeValidation ? (codeValidation.valid ? ' is-ok' : ' is-bad') : ''}`}>
                 {codeValidation
                   ? codeValidation.valid
-                    ? codeValidation.type === 'CONTINGENCIA'
-                      ? 'Tag de reserva para excedentes: válido.'
-                      : 'Tag reservado para este producto: válido.'
+                    ? 'Tag reservado para este producto: válido.'
                     : codeValidation.reason
-                  : contingenciaHabilitada
-                    ? availableContingencyTags.length > 0
-                      ? 'Ya se usaron todos los tags de este producto. Si llegan más paletas, usa uno de reserva.'
-                      : 'Ya se usaron todos los tags de este producto y no quedan tags de reserva en la orden.'
-                    : 'Los tags de reserva se habilitan cuando se usen todos los de este producto.'}
+                  : availableProductTags.length === 0
+                    ? 'Ya se usaron todos los tags de este producto. Si llegó más de lo pedido, regístralo abajo como excedente.'
+                    : 'Usa los tags separados para este producto. Si un pucho llega y ya hay uno en el almacén, se unen.'}
               </p>
 
               <fieldset className="rc-load">
@@ -480,6 +518,86 @@ export function ProductReceptionView({
               </button>
             </aside>
           </div>
+        </section>
+      )}
+
+      {/* Excedente */}
+      {!isOrderLiquidated && !sinEmpaque && onRegisterExcess && (
+        <section className="loc-panel rc-excess" aria-labelledby="rc-excess-title">
+          <header className="loc-panel-head">
+            <h2 id="rc-excess-title" className="loc-panel-title">
+              Llegó más de lo pedido
+            </h2>
+          </header>
+          <p className="rc-step-text">
+            Shalom debe tener la misma cantidad que el ERP. Si el excedente se sube al ERP ahora, entra al stock y se une al
+            pucho del almacén (queda un solo pucho). Si se sube después, solo se anota y luego se ingresa en Inventario.
+          </p>
+          {excesoError && (
+            <p className="mi-alert is-danger" role="alert">
+              {excesoError}
+            </p>
+          )}
+          {excesoOk && (
+            <p className="mi-alert is-success" role="status">
+              {excesoOk}
+            </p>
+          )}
+          <div className="rc-excess-form mc-form">
+            <label>
+              Cajas de más
+              <input
+                type="number"
+                min={1}
+                step={1}
+                inputMode="numeric"
+                value={excesoCajas}
+                onChange={(e) => setExcesoCajas(e.target.value.replace(/[^0-9]/g, ''))}
+                placeholder="0"
+              />
+            </label>
+            <fieldset className="rc-excess-erp">
+              <legend>¿Cuándo se sube al ERP?</legend>
+              <label className="rc-check">
+                <input type="radio" name="rc-erp" checked={excesoIngresar} onChange={() => setExcesoIngresar(true)} />
+                Ahora: entra al stock en este momento
+              </label>
+              <label className="rc-check">
+                <input type="radio" name="rc-erp" checked={!excesoIngresar} onChange={() => setExcesoIngresar(false)} />
+                Después: solo se anota, se ingresa luego en Inventario
+              </label>
+            </fieldset>
+            <p className="rc-tag-help">
+              {nExceso > 0
+                ? excesoIngresar
+                  ? `${num(nExceso)} cajas = ${num(nExceso * unidadesPorCaja)} u. Primero completan el pucho del almacén; si salen paletas o un pucho nuevo, usan códigos de contingencia (${num(contingenciaLibre.length)} libres).`
+                  : `${num(nExceso)} cajas = ${num(nExceso * unidadesPorCaja)} u quedan anotadas, sin tocar el stock.`
+                : `Códigos de contingencia libres: ${num(contingenciaLibre.length)}.`}
+            </p>
+            <button
+              type="button"
+              className="btn-detail"
+              disabled={guardandoExceso || nExceso <= 0}
+              onClick={() => void handleRegistrarExceso()}
+            >
+              {guardandoExceso ? 'Guardando…' : excesoIngresar ? 'Ingresar excedente' : 'Anotar excedente'}
+            </button>
+          </div>
+          {excedentes.length > 0 && (
+            <ul className="rc-excess-list">
+              {excedentes.map((x) => (
+                <li key={x.id_excedente}>
+                  <span>
+                    {num(x.cajas)} cajas ({num(x.unidades)} u)
+                    {x.tags.length > 0 ? `, tags ${x.tags.join(', ')}` : ''}
+                  </span>
+                  <span className={`pf-level ${x.estado === 'INGRESADO' ? 'is-success' : 'is-warning'}`}>
+                    {x.estado === 'INGRESADO' ? 'Ingresado' : 'Pendiente de subir al ERP'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
       )}
 

@@ -10,7 +10,18 @@ import type { EstrategiaManejo } from './EstrategiaManejo'
  *
  * En la BD: cajas_por_camada = "empaques por fila", numero_camadas = "filas por paleta".
  * Para "Por caja" ambos se guardan en 1 (no se usan).
+ *
+ * Paletizado por definir: si los datos de empaque quedan en blanco (o en 0), el producto se guarda SIN regla de
+ * empaque. Así se marca que aún no se sabe cómo viene (se completa al llegar la mercadería), y la aprobación de
+ * una orden que lo compre queda bloqueada hasta definirlo.
  */
+
+const vacio = (v: string | undefined) => !v || !v.trim() || Number(v) === 0
+
+/** ¿Se dejaron en blanco los datos de empaque? (= paletizado por definir) */
+export function empaquePorDefinir(datos: Pick<PackingFormData, 'unidades_por_caja' | 'cajas_por_camada' | 'numero_camadas'>, usaPaleta = true) {
+  return vacio(datos.unidades_por_caja) && (!usaPaleta || (vacio(datos.cajas_por_camada) && vacio(datos.numero_camadas)))
+}
 export class ReglaEmpaqueStrategy implements EstrategiaManejo<PackingFormData> {
   readonly requiereReglaEmpaque = true
   readonly requiereSerie = false
@@ -31,9 +42,9 @@ export class ReglaEmpaqueStrategy implements EstrategiaManejo<PackingFormData> {
   obtenerValoresPorDefecto(): PackingFormData {
     return {
       tipo_empaque: 'CAJA',
-      unidades_por_caja: '1',
-      cajas_por_camada: '1',
-      numero_camadas: '1',
+      unidades_por_caja: '',
+      cajas_por_camada: '',
+      numero_camadas: '',
       permite_puchos: this.usaPaleta,
       notas_armado: '',
       largo_caja_cm: '',
@@ -51,9 +62,9 @@ export class ReglaEmpaqueStrategy implements EstrategiaManejo<PackingFormData> {
 
     return {
       tipo_empaque: rule.tipo_empaque || 'CAJA',
-      unidades_por_caja: String(rule.unidades_por_caja ?? 1),
-      cajas_por_camada: String(rule.cajas_por_camada ?? rule.cajas_por_camita ?? 1),
-      numero_camadas: String(rule.numero_camadas ?? rule.camitas_por_paleta ?? 1),
+      unidades_por_caja: String(rule.unidades_por_caja ?? ''),
+      cajas_por_camada: String(rule.cajas_por_camada ?? rule.cajas_por_camita ?? ''),
+      numero_camadas: String(rule.numero_camadas ?? rule.camitas_por_paleta ?? ''),
       permite_puchos: this.usaPaleta,
       notas_armado: rule.notas_armado ?? '',
       largo_caja_cm: rule.largo_caja_cm ? String(rule.largo_caja_cm) : '',
@@ -69,8 +80,11 @@ export class ReglaEmpaqueStrategy implements EstrategiaManejo<PackingFormData> {
     const plural = nombreEmpaque(datos.tipo_empaque, 2)
     const esEntero = (v: string) => Number.isInteger(Number(v)) && Number(v) > 0
 
+    // Todo en blanco: paletizado por definir (válido)
+    if (empaquePorDefinir(datos, this.usaPaleta)) return { valido: true, errores }
+
     if (!esEntero(datos.unidades_por_caja)) {
-      errores.push(`Las unidades por ${singular} deben ser un número entero mayor a 0.`)
+      errores.push(`Las unidades por ${singular} deben ser un número entero mayor a 0, o deja el empaque en blanco si aún no se sabe.`)
     }
     if (this.usaPaleta) {
       if (!esEntero(datos.cajas_por_camada)) {
@@ -88,6 +102,12 @@ export class ReglaEmpaqueStrategy implements EstrategiaManejo<PackingFormData> {
     const validacion = this.validar(datos)
     if (!validacion.valido) {
       throw new Error(validacion.errores.join(' '))
+    }
+
+    // Sin datos: queda sin regla de empaque (paletizado por definir)
+    if (empaquePorDefinir(datos, this.usaPaleta)) {
+      await this.eliminarPerfil(idProducto)
+      return
     }
 
     const uEmpaque = Number(datos.unidades_por_caja)

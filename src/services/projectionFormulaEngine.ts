@@ -1,3 +1,4 @@
+import { buscarStock } from './stockLookup'
 import type {
   CalculableColumnKey,
   CalculatedProjectionRow,
@@ -5,7 +6,8 @@ import type {
   CriticalStatus,
   FormulaVariable,
   ProjectionItem,
-  ProjectionTemplate
+  ProjectionTemplate,
+  StandardColumnId
 } from '../types/projections'
 
 export interface FormulaEvaluationContext {
@@ -72,11 +74,109 @@ const VARIABLE_GLOSSARY: FormulaVariable[] = [
     description: 'Porcentaje de seguridad configurado en la plantilla (ej. 0.20 para 20%)'
   },
   {
+    token: 'PROM_EXACTO',
+    label: 'Promedio sin redondear',
+    description: 'Promedio mensual con decimales, igual que en Excel'
+  },
+  {
+    token: 'LEAD_TIME_DIAS',
+    label: 'Lead time en días',
+    description: 'Tiempo de reposición expresado en días'
+  },
+  {
+    token: 'CATEGORIA',
+    label: 'Categoría',
+    description: 'Categoría del producto en el catálogo (texto)'
+  },
+  {
     token: 'DIAS_MES',
     label: 'Días por mes',
     description: 'Factor de días estándar por mes calendario (ej. 30 días)'
   }
 ]
+
+/** Funciones de Excel que aceptan las fórmulas (nombre en español o inglés → implementación interna). */
+export const FUNCIONES_EXCEL: Record<string, string> = {
+  'REDONDEAR.MAS': 'RUP',
+  ROUNDUP: 'RUP',
+  'REDONDEAR.MENOS': 'RDOWN',
+  ROUNDDOWN: 'RDOWN',
+  REDONDEAR: 'RND',
+  ROUND: 'RND',
+  'MULTIPLO.SUPERIOR': 'CEIL',
+  CEILING: 'CEIL',
+  CEIL: 'CEIL',
+  'MULTIPLO.INFERIOR': 'FLR',
+  FLOOR: 'FLR',
+  ENTERO: 'INT',
+  INT: 'INT',
+  MAX: 'MAX',
+  MIN: 'MIN',
+  ABS: 'ABS',
+  SUMA: 'SUM',
+  SUM: 'SUM',
+  Y: 'AND',
+  AND: 'AND',
+  O: 'OR',
+  OR: 'OR',
+  NO: 'NOT',
+  NOT: 'NOT',
+  'SI.ERROR': 'IFERR',
+  IFERROR: 'IFERR'
+}
+
+/** Para la ayuda del editor: una entrada por función, en español. */
+export const AYUDA_FUNCIONES: Array<{ nombre: string; uso: string; ingles: string }> = [
+  { nombre: 'SI', uso: 'SI(condición; si se cumple; si no)', ingles: 'IF' },
+  { nombre: 'Y', uso: 'Y(condición; condición…)', ingles: 'AND' },
+  { nombre: 'O', uso: 'O(condición; condición…)', ingles: 'OR' },
+  { nombre: 'REDONDEAR.MAS', uso: 'REDONDEAR.MAS(número; decimales)', ingles: 'ROUNDUP' },
+  { nombre: 'REDONDEAR', uso: 'REDONDEAR(número; decimales)', ingles: 'ROUND' },
+  { nombre: 'REDONDEAR.MENOS', uso: 'REDONDEAR.MENOS(número; decimales)', ingles: 'ROUNDDOWN' },
+  { nombre: 'MULTIPLO.SUPERIOR', uso: 'MULTIPLO.SUPERIOR(número; múltiplo)', ingles: 'CEILING' },
+  { nombre: 'MAX', uso: 'MAX(a; b…)', ingles: 'MAX' },
+  { nombre: 'MIN', uso: 'MIN(a; b…)', ingles: 'MIN' },
+  { nombre: 'SI.ERROR', uso: 'SI.ERROR(valor; si da error)', ingles: 'IFERROR' }
+]
+
+const escaparRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+/** Nombre de función seguido de "(": no debe ir pegado a otra palabra (evita tomar Y de "LEY("). */
+export const RE_FUNCION_EXCEL = new RegExp(
+  `(?<![A-Z0-9_.])(${Object.keys(FUNCIONES_EXCEL)
+    .sort((a, b) => b.length - a.length)
+    .map(escaparRe)
+    .join('|')})\\s*\\(`,
+  'g'
+)
+
+const num = (v: unknown) => (typeof v === 'number' ? v : Number(v) || 0)
+/** Corrige el ruido de coma flotante (0.1 * 3 = 0.30000000000000004) antes de redondear. */
+const limpio = (x: number) => Number(x.toPrecision(12))
+const IMPLEMENTACION: Record<string, (...a: unknown[]) => unknown> = {
+  RUP: (x, d = 0) => {
+    const f = 10 ** num(d)
+    return (Math.sign(num(x)) * Math.ceil(limpio(Math.abs(num(x)) * f))) / f
+  },
+  RDOWN: (x, d = 0) => {
+    const f = 10 ** num(d)
+    return (Math.sign(num(x)) * Math.floor(limpio(Math.abs(num(x)) * f))) / f
+  },
+  RND: (x, d = 0) => {
+    const f = 10 ** num(d)
+    return (Math.sign(num(x)) * Math.round(limpio(Math.abs(num(x)) * f))) / f
+  },
+  CEIL: (x, m = 1) => (num(m) ? Math.ceil(limpio(num(x) / num(m))) * num(m) : 0),
+  FLR: (x, m = 1) => (num(m) ? Math.floor(limpio(num(x) / num(m))) * num(m) : 0),
+  INT: (x) => Math.floor(num(x)),
+  MAX: (...a) => Math.max(...a.map(num)),
+  MIN: (...a) => Math.min(...a.map(num)),
+  ABS: (x) => Math.abs(num(x)),
+  SUM: (...a) => a.reduce((s: number, v) => s + num(v), 0),
+  AND: (...a) => a.every(Boolean),
+  OR: (...a) => a.some(Boolean),
+  NOT: (x) => !x,
+  IFERR: (v, alt = 0) => (typeof v === 'number' && !Number.isFinite(v) ? alt : v)
+}
 
 export const projectionFormulaEngine = {
   // 1. Obtener la lista de meses activos que entran en el cálculo del promedio
@@ -101,20 +201,51 @@ export const projectionFormulaEngine = {
     }
   },
 
-  // 2. Evaluador seguro de expresiones aritméticas
-  evaluateFormula(rawFormula: string, ctx: FormulaEvaluationContext): number {
+  // 2. Evaluador seguro de expresiones aritméticas (resultado numérico)
+  evaluateFormula(rawFormula: string, ctx: FormulaEvaluationContext, textos?: Record<string, string>): number {
+    const v = this.evaluateValue(rawFormula, ctx, textos)
+    return typeof v === 'number' ? v : 0
+  },
+
+  /**
+   * Evalúa una fórmula que puede devolver número o texto.
+   * Admite SI(condición; si_verdadero; si_falso) o IF(...), comparaciones (<, <=, >, >=, =, <>),
+   * textos entre comillas ("REPONER") y variables de texto (CATEGORIA).
+   */
+  evaluateValue(rawFormula: string, ctx: FormulaEvaluationContext, textos: Record<string, string> = {}): number | string {
     if (!rawFormula || !rawFormula.trim()) return 0
 
     try {
-      let expr = rawFormula.trim().toUpperCase()
+      // Textos entre comillas: se apartan para que no se toquen al reemplazar variables
+      const literales: string[] = []
+      let expr = rawFormula
+        .trim()
+        .replace(/"([^"]*)"|'([^']*)'/g, (_m, a, b) => {
+          literales.push(String(a ?? b ?? ''))
+          return ` __S${literales.length - 1}__ `
+        })
+        .toUpperCase()
+        .normalize('NFD')
+        .replace(/[̀-ͯ]/g, '')
+      // Excel en español: con ";" como separador, la coma entre dígitos es decimal (0,5)
+      if (expr.includes(';')) expr = expr.replace(/(\d),(\d)/g, '$1.$2')
+      expr = expr.replace(/;/g, ',')
 
-      // Soporte para funciones matemáticas en mayúsculas
-      expr = expr.replace(/\bMAX\s*\(/g, 'Math.max(')
-      expr = expr.replace(/\bMIN\s*\(/g, 'Math.min(')
-      expr = expr.replace(/\bROUND\s*\(/g, 'Math.round(')
-      expr = expr.replace(/\bCEIL\s*\(/g, 'Math.ceil(')
-      expr = expr.replace(/\bFLOOR\s*\(/g, 'Math.floor(')
-      expr = expr.replace(/\bABS\s*\(/g, 'Math.abs(')
+      // Condiciones: SI / IF y comparadores al estilo Excel
+      expr = expr.replace(/(?<![A-Z0-9_.])(SI|IF)\s*\(/g, '__SI(')
+      expr = expr.replace(/<>/g, '!=')
+      expr = expr.replace(/([^<>!=])=(?!=)/g, '$1==')
+
+      // Variables de texto (CATEGORIA): pasan como literales
+      for (const [k, v] of Object.entries(textos)) {
+        expr = expr.replace(new RegExp(`\\b${k.toUpperCase()}\\b`, 'g'), () => {
+          literales.push(v ?? '')
+          return ` __S${literales.length - 1}__ `
+        })
+      }
+
+      // Funciones de Excel (en español e inglés) → funciones internas __F_*
+      expr = expr.replace(RE_FUNCION_EXCEL, (_m, nombre: string) => `__F_${FUNCIONES_EXCEL[nombre.replace(/\s+/g, '')]}(`)
 
       // Diccionario de variables reconocidas
       const vars: Record<string, number> = {
@@ -125,6 +256,7 @@ export const projectionFormulaEngine = {
         STOCK: Number(ctx.STOCK_REAL) || 0,
         LEAD_TIME: Number(ctx.LEAD_TIME) || 3,
         LEAD_TIME_MESES: Number(ctx.LEAD_TIME) || 3,
+        LEAD_TIME_DIAS: (Number(ctx.LEAD_TIME) || 3) * (Number(ctx.DIAS_MES) || 30),
         STOCK_MIN: Number(ctx.STOCK_MIN) || 0,
         SEG: Number(ctx.SEG) || 0,
         SEGURIDAD: Number(ctx.SEG) || 0,
@@ -153,7 +285,7 @@ export const projectionFormulaEngine = {
       // Reemplazo de palabras clave de variables por sus valores numéricos entre paréntesis
       const tokenRegex = /\b([A-Z0-9_]+)\b/g
       expr = expr.replace(tokenRegex, (match) => {
-        if (match.startsWith('MATH.')) return match
+        if (match === '__SI' || match.startsWith('__F_') || /^__S\d+__$/.test(match)) return match
         if (vars[match] !== undefined) {
           return `(${vars[match]})`
         }
@@ -161,18 +293,25 @@ export const projectionFormulaEngine = {
       })
 
       // Sanitización estricta: sólo permitir números, operadores aritméticos, puntos, paréntesis, Math.*, comparadores y ternarios
-      const isSafe = /^[0-9\s+\-*/().,><=?:!Mathmaxinroucedflsb]+$/i.test(expr)
+      const sinFunciones = expr.replace(/__F_[A-Z]+|__SI|__S\d+__/g, '')
+      const isSafe = /^[0-9\s+\-*/().,><=!]*$/.test(sinFunciones)
       if (!isSafe) {
         return 0
       }
+      // Los textos vuelven como literales JSON (escapados)
+      expr = expr.replace(/__S(\d+)__/g, (_m, i) => JSON.stringify(literales[Number(i)] ?? ''))
 
       // Evaluación segura en entorno aislado
-      const evalFn = new Function(`return (${expr});`)
-      const res = evalFn()
+      const si = (c: unknown, a: unknown, b: unknown = 0) => (c ? a : b)
+      const nombres = Object.keys(IMPLEMENTACION).map((k) => `__F_${k}`)
+      const evalFn = new Function('__SI', ...nombres, `return (${expr});`)
+      const res = evalFn(si, ...Object.values(IMPLEMENTACION))
 
       if (typeof res === 'number' && !isNaN(res) && isFinite(res)) {
         return res
       }
+      if (typeof res === 'string') return res
+      if (typeof res === 'boolean') return res ? 1 : 0
       return 0
     } catch {
       return 0
@@ -202,7 +341,32 @@ export const projectionFormulaEngine = {
   },
 
   // 5. Configurador y presets de ecuaciones por columna
+  /**
+   * Columnas del sistema que usa la plantilla u orden: las que se muestran o tienen fórmula.
+   * Una plantilla creada desde cero solo usa las que se agregaron como encabezado.
+   */
+  columnasDelSistemaEnUso(template: ProjectionTemplate): StandardColumnId[] {
+    const campos: Record<StandardColumnId, keyof ProjectionTemplate> = {
+      stock_min: 'formula_stock_min',
+      seguridad: 'formula_seguridad',
+      stock_min_f: 'formula_stock_min_f',
+      stock_min_redondeado: 'formula_stock_redondeado',
+      compra_sugerida: 'formula_compra',
+      meses_duracion: 'formula_meses_duracion'
+    }
+    return (Object.keys(campos) as StandardColumnId[]).filter(
+      (id) => template.columnas_estandar?.[id]?.visible !== false || String(template[campos[id]] ?? '').trim() !== ''
+    )
+  },
+
   getColumnEquationConfig(key: CalculableColumnKey, template: ProjectionTemplate): ColumnEquationConfig {
+    const config = this.columnEquationConfigBase(key, template)
+    // La plantilla (o la orden) puede renombrar las columnas fijas: "Punto de reorden" en vez de "Stock mínimo final"
+    const nombre = template.columnas_estandar?.[key as StandardColumnId]?.nombre
+    return nombre ? { ...config, label: nombre, headerTitle: nombre } : config
+  },
+
+  columnEquationConfigBase(key: CalculableColumnKey, template: ProjectionTemplate): ColumnEquationConfig {
     const leadTime = template.lead_time_meses || 3
     const segPct = template.seguridad_pct || 0.2
     const factor = template.factor_compra || 2
@@ -448,15 +612,22 @@ export const projectionFormulaEngine = {
           key: 'meses_duracion',
           label: 'Meses de duración',
           headerTitle: 'Duración',
-          currentFormula: template.formula_meses_duracion || 'STOCK_REAL / (PROM_MEN > 0 ? PROM_MEN : 1)',
-          defaultFormula: 'STOCK_REAL / (PROM_MEN > 0 ? PROM_MEN : 1)',
+          // Por defecto, la misma fórmula del reporte Excel Shalom (columna M.D): stock real × lead time ÷ stock redondeado
+          currentFormula: template.formula_meses_duracion || '(STOCK_REAL * LEAD_TIME) / (STOCK_REDONDEADO > 0 ? STOCK_REDONDEADO : 1)',
+          defaultFormula: '(STOCK_REAL * LEAD_TIME) / (STOCK_REDONDEADO > 0 ? STOCK_REDONDEADO : 1)',
           availableVariables: VARIABLE_GLOSSARY.filter((v) =>
             ['STOCK_REAL', 'LEAD_TIME', 'STOCK_REDONDEADO', 'PROM_MEN', 'STOCK_MIN_F', 'COMPRA_SUGERIDA'].includes(v.token)
           ),
           presets: [
             {
+              id: 'excel_std',
+              label: '(Recomendado) Fórmula del Excel Shalom ((Stock Real × Lead Time) ÷ Stock Redondeado)',
+              formula: '(STOCK_REAL * LEAD_TIME) / (STOCK_REDONDEADO > 0 ? STOCK_REDONDEADO : 1)',
+              description: 'Igual que la columna M.D del reporte IMP-STO: con lead time 3, 48,500 de stock y 60,000 redondeado da 2.4 meses.'
+            },
+            {
               id: 'duracion_consumo',
-              label: '(Recomendado) Duración real por consumo mensual (Stock Real ÷ Promedio)',
+              label: 'Duración por consumo mensual (Stock Real ÷ Promedio)',
               formula: 'STOCK_REAL / (PROM_MEN > 0 ? PROM_MEN : 1)',
               description: 'Responde: ¿Cuántos meses te durará tu inventario físico actual antes de quebrar stock?'
             },
@@ -465,12 +636,6 @@ export const projectionFormulaEngine = {
               label: 'Cobertura total post-llegada ((Stock Real + Compra) ÷ Promedio)',
               formula: '(STOCK_REAL + COMPRA_SUGERIDA) / (PROM_MEN > 0 ? PROM_MEN : 1)',
               description: 'Responde: ¿Hasta qué fecha estarás abastecido una vez que llegue el contenedor?'
-            },
-            {
-              id: 'excel_std',
-              label: 'Fórmula clásica Excel Shalom ((Stock Real × Lead Time) ÷ Stock Redondeado)',
-              formula: '(STOCK_REAL * LEAD_TIME) / (STOCK_REDONDEADO > 0 ? STOCK_REDONDEADO : 1)',
-              description: 'Fórmula de referencia proporcional del reporte histórico Shalom IMP-STO.'
             }
           ]
         }
@@ -493,11 +658,13 @@ export const projectionFormulaEngine = {
   calculateRow(
     item: ProjectionItem,
     template: ProjectionTemplate,
-    liveStockMap?: Map<string, number>
+    liveStockMap?: Map<string, number>,
+    categorias?: Map<number, string>
   ): CalculatedProjectionRow {
+    const numeroO = (v: unknown, defecto: number) => (v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : defecto)
     const leadTime = Number(template.lead_time_meses) || 3
-    const seguridadPct = Number(template.seguridad_pct) || 0.2
-    const factorCompra = Number(template.factor_compra) || 2
+    const seguridadPct = numeroO(template.seguridad_pct, 0.2)
+    const factorCompra = numeroO(template.factor_compra, 2)
     const diasPorMes = Number(template.dias_por_mes) || 30
     const ignorarCero = template.ignorar_meses_cero !== false
 
@@ -505,6 +672,8 @@ export const projectionFormulaEngine = {
     const activeMonths = this.getActiveMonthRange(template)
 
     let promedioCalculado = 0
+    // Sin redondear, como en Excel (PROM_EXACTO)
+    let promedioExacto = 0
     if (activeMonths.length > 0) {
       let suma = 0
       let conteo = 0
@@ -522,7 +691,8 @@ export const projectionFormulaEngine = {
           }
         }
       }
-      promedioCalculado = conteo > 0 ? Math.round(suma / conteo) : 0
+      promedioExacto = conteo > 0 ? suma / conteo : 0
+      promedioCalculado = Math.round(promedioExacto)
     }
 
     // Promedio final (respeta sobreescritura manual si existe y es > 0)
@@ -535,8 +705,9 @@ export const projectionFormulaEngine = {
 
     // 2. Stock real (prioriza liveStock si existe, o stock_manual del ítem)
     let stockReal = 0
-    if (liveStockMap && liveStockMap.has(item.nombre_producto)) {
-      stockReal = liveStockMap.get(item.nombre_producto)!
+    const stockVivo = buscarStock(liveStockMap, item.id_producto, item.nombre_producto)
+    if (stockVivo !== undefined) {
+      stockReal = stockVivo
     } else if (item.stock_manual !== null && item.stock_manual !== undefined) {
       stockReal = Number(item.stock_manual)
     }
@@ -544,6 +715,7 @@ export const projectionFormulaEngine = {
     // Contexto base para las evaluaciones
     const evalCtx: FormulaEvaluationContext = {
       PROM_MEN: promedioFinal,
+      PROM_EXACTO: promedioFinal === promedioCalculado ? promedioExacto : promedioFinal,
       STOCK_REAL: stockReal,
       LEAD_TIME: leadTime,
       FACTOR_COMPRA: factorCompra,
@@ -617,25 +789,26 @@ export const projectionFormulaEngine = {
     let mesesDuracion = 0
     if (template.formula_meses_duracion && template.formula_meses_duracion.trim()) {
       mesesDuracion = this.evaluateFormula(template.formula_meses_duracion, evalCtx)
-    } else {
-      if (promedioFinal > 0) {
-        mesesDuracion = stockReal / promedioFinal
-      } else if (stockMinRedondeado > 0) {
-        mesesDuracion = (stockReal * leadTime) / stockMinRedondeado
-      }
+    } else if (stockMinRedondeado > 0) {
+      // Fórmula del Excel Shalom (M.D)
+      mesesDuracion = (stockReal * leadTime) / stockMinRedondeado
     }
     evalCtx.MESES_DURACION = Number(mesesDuracion.toFixed(2))
     evalCtx.DURACION = evalCtx.MESES_DURACION
 
-    // 8b. Evaluar columnas personalizadas en orden
-    const valoresPersonalizados: Record<string, number> = {}
+    // 8b. Evaluar columnas personalizadas en orden (pueden devolver texto, como "REPONER")
+    const textos: Record<string, string> = {
+      CATEGORIA: (item.id_producto ? categorias?.get(item.id_producto) : undefined) ?? ''
+    }
+    const valoresPersonalizados: Record<string, number | string> = {}
     if (template.columnas_personalizadas && Array.isArray(template.columnas_personalizadas)) {
       for (const customCol of template.columnas_personalizadas) {
         if (customCol.formula && customCol.formula.trim()) {
-          const val = this.evaluateFormula(customCol.formula, evalCtx)
+          const val = this.evaluateValue(customCol.formula, evalCtx, textos)
           valoresPersonalizados[customCol.id] = val
           const varCode = (customCol.codigo_variable || customCol.id).toUpperCase()
-          evalCtx[varCode] = val
+          if (typeof val === 'number') evalCtx[varCode] = val
+          else textos[varCode] = val
         } else {
           valoresPersonalizados[customCol.id] = 0
         }
@@ -715,8 +888,9 @@ export const projectionFormulaEngine = {
   calculateAll(
     items: ProjectionItem[],
     template: ProjectionTemplate,
-    liveStockMap?: Map<string, number>
+    liveStockMap?: Map<string, number>,
+    categorias?: Map<number, string>
   ): CalculatedProjectionRow[] {
-    return items.map((item) => this.calculateRow(item, template, liveStockMap))
+    return items.map((item) => this.calculateRow(item, template, liveStockMap, categorias))
   }
 }

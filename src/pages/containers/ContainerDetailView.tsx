@@ -38,11 +38,11 @@ const INSPECCION: Categoria[] = [
     tipos: ['GUIA_REMISION'],
     tipo: 'GUIA_REMISION',
     titulo: 'Guías de remisión',
-    ayuda: 'Una foto por hoja, legible.',
+    ayuda: 'Una foto por hoja, legible. Sube las que haya, sin mínimo.',
     ejemplo: 'Guía de remisión T001-09412',
-    min: 5,
-    max: 10,
-    exigida: true
+    min: 0,
+    max: 20,
+    exigida: false
   },
   {
     id: 'precinto',
@@ -215,13 +215,13 @@ export function ContainerDetailView({ container, onBack, onUpdated, onOpenRecept
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  // Requisitos de fotos para la salida
+  // Fotos de inspección sugeridas: se avisa si faltan, pero no impiden registrar la salida
   const pendientes = INSPECCION.filter((c) => c.exigida)
     .map((c) => ({ cat: c, faltan: Math.max(0, c.min - fotosDe(c).length) }))
     .filter((p) => p.faltan > 0)
   const gruposExigidos = INSPECCION.filter((c) => c.exigida).length
   const gruposCompletos = gruposExigidos - pendientes.length
-  const listoParaSalir = pendientes.length === 0
+  const fotosCompletas = pendientes.length === 0
 
   const avisar = (msg: string) => {
     setErrorMsg(null)
@@ -374,7 +374,6 @@ export function ContainerDetailView({ container, onBack, onUpdated, onOpenRecept
 
   // ---------- Salida ----------
   const registrarSalida = async () => {
-    if (!listoParaSalir) return fallar('Faltan fotos obligatorias para registrar la salida.')
     if (!salidaFoto) return fallar('Toma la foto del camión saliendo.')
     if (!salidaCaption.trim()) return fallar('Escribe qué muestra la foto de salida.')
     const salida = new Date(`${salidaFecha}T${salidaHora}:00`)
@@ -541,18 +540,18 @@ export function ContainerDetailView({ container, onBack, onUpdated, onOpenRecept
           </dd>
         </div>
         <div className="kpi">
-          <dt className="kpi-label">Fotos obligatorias</dt>
+          <dt className="kpi-label">Fotos de inspección</dt>
           <dd className="kpi-value">
             {gruposCompletos} de {gruposExigidos}
           </dd>
           <dd className="kpi-meter" aria-hidden="true">
             <span
-              className={`kpi-meter-fill${listoParaSalir ? ' is-success' : ' is-warning'}`}
+              className={`kpi-meter-fill${fotosCompletas ? ' is-success' : ' is-warning'}`}
               style={{ width: `${(gruposCompletos / gruposExigidos) * 100}%` }}
             />
           </dd>
           <dd className="kpi-context">
-            {despachado ? 'Salida registrada' : listoParaSalir ? 'Listo para registrar la salida' : 'Grupos completos'}
+            {despachado ? 'Salida registrada' : fotosCompletas ? 'Fotos completas' : 'Grupos completos'}
           </dd>
         </div>
         <div className="kpi">
@@ -858,13 +857,13 @@ export function ContainerDetailView({ container, onBack, onUpdated, onOpenRecept
           <h2 id="ct-s-fotos" className="mi-step-title">
             Fotos de inspección
           </h2>
-          <span className={`pf-level ${listoParaSalir ? 'is-success' : 'is-warning'}`}>
-            {listoParaSalir ? 'Obligatorias completas' : `${gruposCompletos} de ${gruposExigidos} grupos completos`}
+          <span className={`pf-level ${fotosCompletas ? 'is-success' : 'is-warning'}`}>
+            {fotosCompletas ? 'Fotos completas' : `${gruposCompletos} de ${gruposExigidos} grupos completos`}
           </span>
         </div>
         <p className="rc-step-text">
-          Guías, precinto, placa y contenedor vacío son obligatorias para registrar la salida. Cada foto lleva una
-          descripción de lo que muestra.
+          Se recomienda fotografiar el precinto, la placa y el contenedor vacío; las guías van sin mínimo. Si falta alguna, igual puedes registrar la
+          salida. Cada foto lleva una descripción de lo que muestra.
         </p>
         <div className="ct-groups">{INSPECCION.map((c) => grupoFotos(c, !despachado))}</div>
       </section>
@@ -901,11 +900,9 @@ export function ContainerDetailView({ container, onBack, onUpdated, onOpenRecept
           </>
         ) : (
           <>
-            {listoParaSalir ? (
-              <p className="mi-alert is-success">Las fotos obligatorias están completas. Ya puedes registrar la salida.</p>
-            ) : (
+            {!fotosCompletas && (
               <div className="mi-alert is-warning">
-                <strong>Antes de la salida faltan:</strong>
+                <strong>Fotos de inspección sin tomar (no impiden la salida):</strong>
                 <ul className="ct-missing">
                   {pendientes.map(({ cat, faltan }) => (
                     <li key={cat.id}>
@@ -946,9 +943,9 @@ export function ContainerDetailView({ container, onBack, onUpdated, onOpenRecept
                   type="button"
                   className="button"
                   onClick={() => void registrarSalida()}
-                  disabled={saving || !listoParaSalir || !salidaFoto || !salidaCaption.trim()}
+                  disabled={saving || !salidaFoto || !salidaCaption.trim()}
                 >
-                  {saving ? 'Registrando…' : !listoParaSalir ? 'Faltan fotos obligatorias' : 'Registrar salida'}
+                  {saving ? 'Registrando…' : 'Registrar salida'}
                 </button>
               </div>
             </div>

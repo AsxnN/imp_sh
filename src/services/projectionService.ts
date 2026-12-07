@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx'
 import { supabase } from '../lib/supabase'
+import { claveProducto, normalizarNombre } from './stockLookup'
 import type {
   CalculableColumnKey,
   CalculatedProjectionRow,
@@ -360,6 +361,20 @@ export const projectionService = {
     }))
   },
 
+  /** Categoría de cada producto del catálogo (id_producto → nombre). La usan fórmulas con CATEGORIA. */
+  async getCategoriasPorProducto(): Promise<Map<number, string>> {
+    const mapa = new Map<number, string>()
+    const { data, error } = await supabase.from('v_producto_detalle').select('id_producto, categoria_nombre')
+    if (error) {
+      console.warn('[proyecciones] No se pudieron leer las categorías:', error.message)
+      return mapa
+    }
+    for (const p of (data ?? []) as Array<{ id_producto: number; categoria_nombre: string | null }>) {
+      if (p.categoria_nombre) mapa.set(p.id_producto, p.categoria_nombre)
+    }
+    return mapa
+  },
+
   // 2. Obtener ítems de una plantilla
   async getItems(id_plantilla: number, _templateCodigo?: string): Promise<ProjectionItem[]> {
     try {
@@ -400,6 +415,7 @@ export const projectionService = {
       const { data, error } = await supabase
         .from('inventario')
         .select(`
+          id_producto,
           stock_real,
           producto (
             nombre,
@@ -407,18 +423,123 @@ export const projectionService = {
           )
         `)
 
-      if (!error && data) {
-        for (const row of data as any[]) {
-          if (row.producto?.nombre) {
-            const current = stockMap.get(row.producto.nombre) || 0
-            stockMap.set(row.producto.nombre, current + Number(row.stock_real || 0))
-          }
-        }
+      if (error) throw error
+      // Se suma el stock de todos los almacenes, con dos claves por producto: su id y su nombre normalizado
+      const sumar = (clave: string, valor: number) => stockMap.set(clave, (stockMap.get(clave) || 0) + valor)
+      for (const row of (data ?? []) as any[]) {
+        const valor = Number(row.stock_real || 0)
+        if (row.id_producto != null) sumar(claveProducto(row.id_producto), valor)
+        const nombre = normalizarNombre(row.producto?.nombre)
+        if (nombre) sumar(nombre, valor)
       }
     } catch (err) {
       console.warn('Advertencia al consultar stock real en vivo:', err)
     }
     return stockMap
+  },
+
+  /**
+   * Guarda una plantilla completa (datos, parámetros, encabezados y fórmulas).
+   * Solo afecta a las órdenes que se creen después: cada orden guarda su propia copia.
+   */
+  async saveTemplate(
+    id_plantilla: number,
+    cambios: Partial<Omit<ProjectionTemplate, 'id_plantilla' | 'codigo'>>
+  ): Promise<{ success: boolean; error?: string }> {
+    const { error } = await (supabase.from('plantilla_proyeccion') as any)
+      .update({ ...cambios, updated_at: new Date().toISOString() })
+      .eq('id_plantilla', id_plantilla)
+    if (error) {
+      return {
+        success: false,
+        error: error.code === '42501' ? 'Solo el Administrador o el Comprador pueden cambiar plantillas.' : error.message
+      }
+    }
+    return { success: true }
+  },
+
+  /** Código único a partir de un nombre: "Store Lima" → STORE_LIMA (STORE_LIMA_2 si ya existe). */
+  async codigoLibre(base: string): Promise<string> {
+    const { data } = await supabase.from('plantilla_proyeccion').select('codigo')
+    const usados = new Set(((data as { codigo: string }[]) ?? []).map((r) => r.codigo.toUpperCase()))
+    const limpio =
+      base
+        .normalize('NFD')
+        .replace(/[̀-ͯ]/g, '')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 40) || 'PLANTILLA'
+    let codigo = limpio
+    let n = 1
+    while (usados.has(codigo)) codigo = `${limpio}_${++n}`
+    return codigo
+  },
+
+  /** Plantilla nueva SIN encabezados: cada uno se crea después con su fórmula. */
+  async createTemplate(nombre: string): Promise<{ success: boolean; template?: ProjectionTemplate; error?: string }> {
+    const codigo = await this.codigoLibre(nombre)
+    const { data, error } = await (supabase.from('plantilla_proyeccion') as any)
+      .insert({
+        codigo,
+        nombre: nombre.trim(),
+        lead_time_meses: 3,
+        lead_time_unidad: 'MESES',
+        seguridad_pct: 0.2,
+        factor_compra: 2,
+        dias_por_mes: 30,
+        formula_stock_min: '',
+        formula_seguridad: '',
+        formula_stock_min_f: '',
+        formula_stock_redondeado: '',
+        formula_compra: '',
+        formula_meses_duracion: '',
+        columnas_meses: [],
+        columnas_personalizadas: [],
+        // Las columnas del sistema empiezan ocultas: aparecen cuando se agregan como encabezado
+        columnas_estandar: Object.fromEntries(
+          ['stock_min', 'seguridad', 'stock_min_f', 'stock_min_redondeado', 'compra_sugerida', 'meses_duracion'].map((id) => [
+            id,
+            { visible: false }
+          ])
+        ),
+        activo: true
+      })
+      .select('*')
+      .single()
+    if (error || !data) {
+      return {
+        success: false,
+        error: error?.code === '42501' ? 'Solo el Administrador o el Comprador pueden crear plantillas.' : error?.message
+      }
+    }
+    return { success: true, template: data as ProjectionTemplate }
+  },
+
+  /** Desactiva una plantilla: deja de ofrecerse al crear órdenes (las órdenes ya creadas no cambian). */
+  async deactivateTemplate(id_plantilla: number): Promise<{ success: boolean; error?: string }> {
+    return this.saveTemplate(id_plantilla, { activo: false })
+  },
+
+  /** Copia una plantilla (fórmulas, columnas y meses) con un código nuevo. */
+  async duplicateTemplate(tpl: ProjectionTemplate): Promise<{ success: boolean; template?: ProjectionTemplate; error?: string }> {
+    const codigo = await this.codigoLibre(`${tpl.codigo}_COPIA`)
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { id_plantilla: _id, created_at: _c, updated_at: _u, ...resto } = tpl as ProjectionTemplate & {
+      created_at?: string
+      updated_at?: string
+    }
+    const { data, error } = await (supabase.from('plantilla_proyeccion') as any)
+      .insert({ ...resto, codigo, nombre: `Copia de ${tpl.nombre}`, activo: true })
+      .select('*')
+      .single()
+    if (error || !data) {
+      return {
+        success: false,
+        error: error?.code === '42501' ? 'Solo el Administrador o el Comprador pueden crear plantillas.' : error?.message
+      }
+    }
+    return { success: true, template: data as ProjectionTemplate }
   },
 
   // 4. Actualizar parámetros o fórmulas de una plantilla

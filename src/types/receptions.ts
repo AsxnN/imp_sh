@@ -104,6 +104,9 @@ export interface ImportOrderDetail {
     nombre: string
     clasificacion_abc?: string | null
     peso_unitario_kg?: number | null
+    /** PALETIZADO, PICKING_CAJA, SERIALIZADO o SUELTO_CAMPO (de su categoría) */
+    modo_manejo?: string | null
+    unidad_medida?: string | null
     regla_empaque?: {
       unidades_por_caja: number
       cajas_por_camada?: number | null
@@ -143,12 +146,27 @@ export interface ReceivedPalletLog {
   estado: 'EN_ALMACEN'
 }
 
+/** Lo recibido de un producto que no va en paleta con tag (por caja, serializado o suelto en campo) */
+export interface ReceivedItemLog {
+  id_item: number
+  id_producto: number
+  sku: string
+  modo: 'PICKING_CAJA' | 'SERIALIZADO' | 'SUELTO_CAMPO'
+  cajas: number
+  unidades_sueltas: number
+  /** Unidades (o su unidad de medida) que entraron al stock */
+  cantidad: number
+  numero_serie: string | null
+  fecha_hora: string
+}
+
 export interface OrderReceptionState {
   id_contenedor_seleccionado?: number | null
   numero_contenedor_seleccionado?: string
   placa_camion_seleccionado?: string
   contenedor_confirmado: boolean
   paletas_recibidas: ReceivedPalletLog[]
+  items_recibidos?: ReceivedItemLog[]
   codigos_liberados?: string[]
   estado_recepcion: 'PENDIENTE' | 'EN_CURSO' | 'LIQUIDADA'
   dictamen?: 'COMPLETA' | 'FALTANTES' | 'SOBRANTES'

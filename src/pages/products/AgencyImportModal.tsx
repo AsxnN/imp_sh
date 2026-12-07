@@ -13,7 +13,7 @@ type Filtro = 'cambios' | 'igual' | 'omitidas'
 
 const ESTADO: Record<EstadoFila, { label: string; tono: string }> = {
   nueva: { label: 'Nueva', tono: 'is-success' },
-  actualiza: { label: 'Cambia la dirección', tono: 'is-brand' },
+  actualiza: { label: 'Se actualiza', tono: 'is-brand' },
   reactiva: { label: 'Se vuelve a activar', tono: 'is-warning' },
   igual: { label: 'Sin cambios', tono: '' },
   repetida: { label: 'Repetida en el archivo', tono: 'is-warning' },
@@ -37,6 +37,7 @@ export function AgencyImportModal({ existentes, onClose, onImported }: Props) {
   const [hoja, setHoja] = useState<HojaLeida | null>(null)
   const [colNombre, setColNombre] = useState(0)
   const [colDireccion, setColDireccion] = useState<number | null>(null)
+  const [colTipo, setColTipo] = useState<number | null>(null)
   const [leyendo, setLeyendo] = useState(false)
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -47,8 +48,8 @@ export function AgencyImportModal({ existentes, onClose, onImported }: Props) {
   useEscape(() => !ocupado && onClose())
 
   const revisadas = useMemo(
-    () => (hoja ? revisarFilas(hoja, colNombre, colDireccion, existentes) : []),
-    [hoja, colNombre, colDireccion, existentes]
+    () => (hoja ? revisarFilas(hoja, colNombre, colDireccion, colTipo, existentes) : []),
+    [hoja, colNombre, colDireccion, colTipo, existentes]
   )
 
   const cuenta = useMemo(() => {
@@ -75,6 +76,7 @@ export function AgencyImportModal({ existentes, onClose, onImported }: Props) {
       setHoja(h)
       setColNombre(h.colNombre)
       setColDireccion(h.colDireccion)
+      setColTipo(h.colTipo)
       setFiltro('cambios')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo leer el archivo.')
@@ -95,7 +97,7 @@ export function AgencyImportModal({ existentes, onClose, onImported }: Props) {
     setGuardando(true)
     setError(null)
     try {
-      const r = await agenciaService.importar(aCargar.map((a) => ({ nombre: a.nombre, direccion: a.direccion || null })))
+      const r = await agenciaService.importar(aCargar.map((a) => ({ nombre: a.nombre, direccion: a.direccion || null, tipo_operacion: a.tipo })))
       onImported(r)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudieron cargar las agencias.')
@@ -120,7 +122,7 @@ export function AgencyImportModal({ existentes, onClose, onImported }: Props) {
               Subir agencias desde Excel
             </h2>
             <p className="loc-modal-sub">
-              Agrega las agencias nuevas y actualiza la dirección de las que ya existen. Ninguna se duplica.
+              Agrega las agencias nuevas y actualiza la dirección y el tipo de operación de las que ya existen. Ninguna se duplica.
             </p>
           </div>
           <button type="button" className="button secondary button-sm" onClick={onClose} disabled={ocupado}>
@@ -161,7 +163,7 @@ export function AgencyImportModal({ existentes, onClose, onImported }: Props) {
             <span className="us-help">
               {hoja
                 ? `Hoja «${hoja.hoja}», ${n(hoja.filas.length)} filas. Elige otro archivo para cambiarlo.`
-                : 'Excel (.xlsx, .xls) o .csv con una fila de encabezado: nombre de la agencia y dirección.'}
+                : 'Excel (.xlsx, .xls) o .csv con una fila de encabezado: nombre de la agencia, dirección y tipo de operación.'}
             </span>
           </label>
 
@@ -193,6 +195,21 @@ export function AgencyImportModal({ existentes, onClose, onImported }: Props) {
                     ))}
                   </select>
                 </label>
+                <label>
+                  Columna con el tipo de operación
+                  <select
+                    className="mp-select"
+                    value={colTipo ?? ''}
+                    onChange={(e) => setColTipo(e.target.value === '' ? null : Number(e.target.value))}
+                  >
+                    <option value="">El archivo no trae tipo</option>
+                    {columnas.map((c, i) => (
+                      <option key={i} value={i} disabled={i === colNombre || i === colDireccion}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
 
               <dl className="kpi-strip" aria-label="Resultado de la lectura">
@@ -205,7 +222,7 @@ export function AgencyImportModal({ existentes, onClose, onImported }: Props) {
                   <dt className="kpi-label">Se actualizan</dt>
                   <dd className="kpi-value">{n(cuenta.actualiza + cuenta.reactiva)}</dd>
                   <dd className="kpi-context">
-                    {cuenta.reactiva > 0 ? `${n(cuenta.reactiva)} vuelven a estar activas` : 'Cambia su dirección'}
+                    {cuenta.reactiva > 0 ? `${n(cuenta.reactiva)} vuelven a estar activas` : 'Cambia su dirección o su tipo'}
                   </dd>
                 </div>
                 <div className="kpi">
@@ -232,6 +249,12 @@ export function AgencyImportModal({ existentes, onClose, onImported }: Props) {
               {colDireccion === null && (
                 <p className="mi-alert is-warning">
                   Sin columna de dirección se cargan solo los nombres; las direcciones guardadas no se borran.
+                </p>
+              )}
+              {colTipo !== null && (
+                <p className="us-help">
+                  Se reconocen los tipos Sucursales, CO, Agencia de Paso y Transbordo. Una celda vacía o con otro valor no
+                  cambia el tipo guardado.
                 </p>
               )}
 
@@ -267,6 +290,7 @@ export function AgencyImportModal({ existentes, onClose, onImported }: Props) {
                         </th>
                         <th scope="col">Agencia</th>
                         <th scope="col">Dirección</th>
+                        <th scope="col">Tipo de operación</th>
                         <th scope="col">Qué pasa</th>
                       </tr>
                     </thead>
@@ -277,8 +301,14 @@ export function AgencyImportModal({ existentes, onClose, onImported }: Props) {
                           <td>{r.nombre || <span className="ct-muted">Vacío</span>}</td>
                           <td>
                             {r.direccion || <span className="ct-muted">Sin dirección</span>}
-                            {r.estado === 'actualiza' && (
+                            {r.estado === 'actualiza' && r.direccion !== '' && r.direccion !== (r.direccionAnterior ?? '') && (
                               <span className="ag-before">Antes: {r.direccionAnterior || 'sin dirección'}</span>
+                            )}
+                          </td>
+                          <td>
+                            {r.tipo ?? <span className="ct-muted">Sin tipo</span>}
+                            {r.tipoAnterior !== undefined && (
+                              <span className="ag-before">Antes: {r.tipoAnterior ?? 'sin tipo'}</span>
                             )}
                           </td>
                           <td>

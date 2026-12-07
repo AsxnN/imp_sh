@@ -1,7 +1,8 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import type { ImportOrder, OrderReceptionState } from '../../types/receptions'
 import type { WarehouseOption } from '../../services/receptionService'
 import type { OrderPackingPlan } from '../../services/packingListService'
+import { orderReceptionService, type ExcessRecord } from '../../services/orderReceptionService'
 
 interface Props {
   order: ImportOrder
@@ -25,6 +26,8 @@ interface CodeAuditRow {
   unidades: number
   usado: boolean
   motivo_no_uso?: string
+  /** Por qué se libera, en pocas palabras, para la tabla tag por tag */
+  motivo_corto?: string
   destino_cierre: string
 }
 
@@ -43,6 +46,19 @@ export function ReceptionLiquidationView({
   const [confirming, setConfirming] = useState(false)
   const [tagFilter, setTagFilter] = useState<'LIBERAR' | 'USADOS' | 'ALL'>('LIBERAR')
   const [tagLimit, setTagLimit] = useState(50)
+  const [excedentes, setExcedentes] = useState<ExcessRecord[]>([])
+
+  // Excedentes de la orden: los que entraron al stock y los anotados para subir al ERP después
+  useEffect(() => {
+    let vivo = true
+    orderReceptionService
+      .listExcess(order.id_orden)
+      .then((r) => vivo && setExcedentes(r))
+      .catch(() => vivo && setExcedentes([]))
+    return () => {
+      vivo = false
+    }
+  }, [order.id_orden])
 
   // 1. Calcular totales proyectados vs recepcionados
   const totalProyectado = useMemo(() => {
@@ -50,8 +66,11 @@ export function ReceptionLiquidationView({
   }, [order.detalles])
 
   const totalRecepcionado = useMemo(() => {
-    return receptionState.paletas_recibidas.reduce((acc, p) => acc + p.unidades, 0)
-  }, [receptionState.paletas_recibidas])
+    return (
+      receptionState.paletas_recibidas.reduce((acc, p) => acc + p.unidades, 0) +
+      (receptionState.items_recibidos ?? []).reduce((acc, i) => acc + i.cantidad, 0)
+    )
+  }, [receptionState.paletas_recibidas, receptionState.items_recibidos])
 
   const diferencia = totalRecepcionado - totalProyectado
 
@@ -76,6 +95,16 @@ export function ReceptionLiquidationView({
     const rows: CodeAuditRow[] = []
     const seenUids = new Set<string>()
 
+    // Tags del plan: una paleta recibida con otro tag es el pucho del almacén al que se unió la mercadería
+    const delPlan = new Set(
+      [...(packingPlan?.etiquetas_bultos ?? []), ...(packingPlan?.etiquetas_reserva ?? [])].map((t) => t.uid_tag.trim().toUpperCase())
+    )
+    const puchoUnido = (idProducto?: number) =>
+      receptionState.paletas_recibidas.find(
+        (p) => p.id_producto === idProducto && !delPlan.has(p.uid_tag.trim().toUpperCase())
+      )
+    const reservaUsada = (packingPlan?.etiquetas_reserva ?? []).some((t) => receivedMap.has(t.uid_tag.trim().toUpperCase()))
+
     // A. Códigos de bultos previstos en el plan
     if (packingPlan?.etiquetas_bultos) {
       for (const item of packingPlan.etiquetas_bultos) {
@@ -95,6 +124,7 @@ export function ReceptionLiquidationView({
             destino_cierre: `Queda activo en almacén (${received.numero_contenedor || 'Contenedor verificado'})`
           })
         } else {
+          const unido = item.tipo === 'PUCHO' ? puchoUnido(item.id_producto) : undefined
           rows.push({
             uid_tag: cleanUid,
             producto_sku: item.sku,
@@ -103,7 +133,8 @@ export function ReceptionLiquidationView({
             cajas: item.cajas,
             unidades: item.unidades,
             usado: false,
-            motivo_no_uso: 'Mercadería no llegó (Faltante de proveedor)',
+            motivo_no_uso: unido ? `Sus cajas se unieron a ${unido.uid_tag}, el pucho que ya estaba en el almacén` : 'Mercadería no llegó (Faltante de proveedor)',
+            motivo_corto: unido ? `Se unió a ${unido.uid_tag} del almacén` : 'La mercadería no llegó',
             destino_cierre: isAlreadyLiquidated
               ? '» Código liberado para el sistema'
               : '» Se liberará el código para futuras órdenes'
@@ -141,6 +172,7 @@ export function ReceptionLiquidationView({
             unidades: 0,
             usado: false,
             motivo_no_uso: 'No se necesitó (Sin excedentes imprevistos)',
+            motivo_corto: reservaUsada ? 'No hizo falta' : 'No hubo excedentes',
             destino_cierre: isAlreadyLiquidated
               ? '» Código liberado para el sistema'
               : '» Se liberará el código para futuras órdenes'
@@ -166,7 +198,7 @@ export function ReceptionLiquidationView({
     }
 
     return rows
-  }, [packingPlan, receivedMap, isAlreadyLiquidated])
+  }, [packingPlan, receivedMap, isAlreadyLiquidated, receptionState.paletas_recibidas])
 
   // Códigos que se van a liberar
   const codigosALiberar = useMemo(() => {
@@ -196,7 +228,9 @@ export function ReceptionLiquidationView({
   const dict = DICTAMEN[dictamen]
   // Las órdenes recibidas antes de la migración 202611190002 no tienen paletas ligadas en la base
   const sinRegistroLocal =
-    isAlreadyLiquidated && receptionState.paletas_recibidas.length === 0 && !receptionState.contenedor_confirmado
+    isAlreadyLiquidated &&
+    receptionState.paletas_recibidas.length + (receptionState.items_recibidos?.length ?? 0) === 0 &&
+    !receptionState.contenedor_confirmado
 
   // Resumen por producto (pedido frente a recibido, tags usados y por liberar)
   const porProducto = Array.from(
@@ -220,7 +254,9 @@ export function ReceptionLiquidationView({
     const filas = codeAuditRows.filter((r) => r.producto_sku === p.sku)
     return {
       ...p,
-      recibidas: receptionState.paletas_recibidas.filter((x) => x.id_producto === p.id).reduce((acc, x) => acc + x.unidades, 0),
+      recibidas:
+        receptionState.paletas_recibidas.filter((x) => x.id_producto === p.id).reduce((acc, x) => acc + x.unidades, 0) +
+        (receptionState.items_recibidos ?? []).filter((x) => x.id_producto === p.id).reduce((acc, x) => acc + x.cantidad, 0),
       usados: filas.filter((r) => r.usado).length,
       liberar: filas.filter((r) => !r.usado).length
     }
@@ -295,7 +331,14 @@ export function ReceptionLiquidationView({
         <div className="kpi">
           <dt className="kpi-label">Unidades recibidas</dt>
           <dd className="kpi-value">{num(totalRecepcionado)}</dd>
-          <dd className="kpi-context">En {num(receptionState.paletas_recibidas.length)} paletas</dd>
+          <dd className="kpi-context">
+            En {num(receptionState.paletas_recibidas.length)} {receptionState.paletas_recibidas.length === 1 ? 'paleta' : 'paletas'}
+            {(receptionState.items_recibidos?.length ?? 0) > 0
+              ? ` y ${num(receptionState.items_recibidos?.length ?? 0)} ${
+                  receptionState.items_recibidos?.length === 1 ? 'ingreso' : 'ingresos'
+                } sin paleta`
+              : ''}
+          </dd>
         </div>
         <div className="kpi">
           <dt className="kpi-label">Tags usados</dt>
@@ -371,6 +414,38 @@ export function ReceptionLiquidationView({
         )}
       </section>
 
+      {/* Excedentes de la orden */}
+      {excedentes.length > 0 && (
+        <section className="loc-panel" aria-labelledby="rc-liq-exc">
+          <header className="loc-panel-head">
+            <h2 id="rc-liq-exc" className="loc-panel-title">
+              Excedentes
+            </h2>
+          </header>
+          <p className="rc-step-text">
+            Las cajas de más en paleta. Las que siguen pendientes no están en el stock: cuando se suban al ERP,
+            ingrésalas en Inventario.
+          </p>
+          <ul className="rc-excess-list">
+            {excedentes.map((e) => {
+              const prod = (order.detalles ?? []).find((d) => d.id_producto === e.id_producto)?.producto
+              return (
+                <li key={e.id_excedente}>
+                  <span className="mp-main">{prod?.nombre ?? 'Producto'}</span>{' '}
+                  <span className="mp-sub">
+                    {num(e.cajas)} {e.cajas === 1 ? 'caja' : 'cajas'} ({num(e.unidades)} u)
+                    {e.tags.length > 0 ? `, tags ${e.tags.join(', ')}` : ''}
+                  </span>{' '}
+                  <span className={`pf-level ${e.estado === 'INGRESADO' ? 'is-success' : 'is-warning'}`}>
+                    {e.estado === 'INGRESADO' ? 'En el stock' : 'Pendiente de subir al ERP'}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
+
       {/* Tag por tag */}
       <section className="loc-panel" aria-labelledby="rc-liq-tags">
         <header className="loc-panel-head">
@@ -426,7 +501,7 @@ export function ReceptionLiquidationView({
                           <>
                             <span className="pf-level is-warning">{isAlreadyLiquidated ? 'Liberado' : 'Se libera'}</span>
                             <span className="mp-sub">
-                              {r.producto_sku === 'RESERVA' ? 'No hubo excedentes' : 'La mercadería no llegó'}
+                              {r.motivo_corto ?? (r.producto_sku === 'RESERVA' ? 'No hubo excedentes' : 'La mercadería no llegó')}
                             </span>
                           </>
                         )}

@@ -162,6 +162,8 @@ export const receptionService = {
               nombre,
               clasificacion_abc,
               peso_unitario_kg,
+              unidad_medida,
+              categoria ( modo_manejo ),
               regla_empaque (
                 unidades_por_caja,
                 cajas_por_camada,
@@ -225,6 +227,10 @@ export const receptionService = {
                     nombre: det.producto.nombre,
                     clasificacion_abc: det.producto.clasificacion_abc || null,
                     peso_unitario_kg: det.producto.peso_unitario_kg || null,
+                    modo_manejo:
+                      (Array.isArray(det.producto.categoria) ? det.producto.categoria[0] : det.producto.categoria)?.modo_manejo ||
+                      'PALETIZADO',
+                    unidad_medida: det.producto.unidad_medida || null,
                     regla_empaque: rawRegla
                       ? {
                           ...rawRegla,

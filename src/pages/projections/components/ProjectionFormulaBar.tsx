@@ -1,4 +1,6 @@
-import type { CalculableColumnKey, ProjectionTemplate } from '../../../types/projections'
+import { projectionFormulaEngine } from '../../../services/projectionFormulaEngine'
+import { aNombres, diccionarioDe } from '../templateHeaders'
+import type { CalculableColumnKey, ProjectionTemplate, StandardColumnId } from '../../../types/projections'
 
 interface ProjectionFormulaBarProps {
   activeTemplate: ProjectionTemplate
@@ -32,7 +34,8 @@ export function ProjectionFormulaBar({
 }: ProjectionFormulaBarProps) {
   if (!activeTemplate) return null
   const propias = activeTemplate.columnas_personalizadas ?? []
-  const formula = columnChips[formulaBarColumn]
+  const enUso = projectionFormulaEngine.columnasDelSistemaEnUso(activeTemplate)
+  const formula = columnChips[formulaBarColumn] ? aNombres(columnChips[formulaBarColumn], diccionarioDe(activeTemplate)) : ''
 
   return (
     <section className="pb-bar pb-formula" aria-label="Fórmulas de la matriz">
@@ -48,9 +51,9 @@ export function ProjectionFormulaBar({
           aria-label="Columna cuya fórmula se muestra"
         >
           <optgroup label="Columnas del sistema">
-            {ESTANDAR.map(([k, l]) => (
+            {ESTANDAR.filter(([k]) => enUso.includes(k as StandardColumnId)).map(([k, l]) => (
               <option key={k} value={k}>
-                {l}
+                {activeTemplate.columnas_estandar?.[k as StandardColumnId]?.nombre ?? l}
               </option>
             ))}
           </optgroup>

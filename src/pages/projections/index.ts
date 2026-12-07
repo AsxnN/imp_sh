@@ -1,4 +1,5 @@
 export { ProjectionsPage } from './ProjectionsPage'
+export { TemplatesPage } from './TemplatesPage'
 export { OrdersListSubView } from './subviews/OrdersListSubView'
 export { PackingListSubView } from './subviews/PackingListSubView'
 export { ProjectionSummaryApprovalSubView } from './subviews/ProjectionSummaryApprovalSubView'

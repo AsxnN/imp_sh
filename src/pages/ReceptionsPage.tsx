@@ -5,7 +5,7 @@ import {
 } from '../services/receptionService'
 import { containerService } from '../services/containerService'
 import { packingListService, type OrderPackingPlan } from '../services/packingListService'
-import { orderReceptionService } from '../services/orderReceptionService'
+import { orderReceptionService, type ExcessRecord } from '../services/orderReceptionService'
 import type { ContainerRecord } from '../types/containers'
 import type { ImportOrder, OrderReceptionState } from '../types/receptions'
 
@@ -14,6 +14,7 @@ import { WarehouseSelectorBar } from './inventory/WarehouseSelectorBar'
 import type { Warehouse as InvWarehouse } from './inventory/types'
 import { OrderReceptionView } from './receptions/OrderReceptionView'
 import { ProductReceptionView } from './receptions/ProductReceptionView'
+import { ItemReceptionView } from './receptions/ItemReceptionView'
 import { ReceptionLiquidationView } from './receptions/ReceptionLiquidationView'
 
 interface Props {
@@ -53,6 +54,7 @@ export function ReceptionsPage({
   const [selectedOrderId, setSelectedOrderId] = useState<string>('')
   const [selectedProductId, setSelectedProductId] = useState<number | null>(null)
   const [activePackingPlan, setActivePackingPlan] = useState<OrderPackingPlan | null>(null)
+  const [excedentes, setExcedentes] = useState<ExcessRecord[]>([])
   const [receptionState, setReceptionState] = useState<OrderReceptionState>({
     contenedor_confirmado: false,
     paletas_recibidas: [],
@@ -181,9 +183,15 @@ export function ReceptionsPage({
     }
     setReceptionState(conPlaca(state))
 
+    // Excedentes anotados en la orden
+    orderReceptionService
+      .listExcess(ord.id_orden)
+      .then(setExcedentes)
+      .catch(() => setExcedentes([]))
+
     // Plan de paletizado de la orden (tags reservados)
     try {
-      const plan = await packingListService.generateOrderPackingPlan(ord, selectedWarehouse?.prefijo_rfid || 'IMP')
+      const plan = await packingListService.generateOrderPackingPlan(ord, selectedWarehouse?.prefijo_rfid)
       setActivePackingPlan(plan)
     } catch (e: unknown) {
       console.warn('Error loading packing plan:', e)
@@ -236,6 +244,39 @@ export function ReceptionsPage({
     return res
   }
 
+  // Ingreso sin paleta (por caja, serializado, suelto en campo)
+  const handleRegisterItem = async (datos: { cajas?: number; unidades_sueltas?: number; numero_serie?: string; cantidad?: number }) => {
+    if (!selectedOrder || !selectedWarehouse || !selectedOrderDetail) {
+      throw new Error('Faltan datos de la orden o del producto para registrar el ingreso.')
+    }
+    const res = await orderReceptionService.recordItemReception({
+      id_orden: selectedOrder.id_orden,
+      id_almacen: selectedWarehouse.id_almacen,
+      id_producto: selectedOrderDetail.id_producto,
+      datos
+    })
+    await recargarRecepcion(selectedOrder.id_orden)
+    return res
+  }
+
+  // Excedente: entra ahora al stock (uniéndose al pucho) o queda anotado para subirlo al ERP después
+  const handleRegisterExcess = async (payload: { cajas: number; ingresar: boolean; tags: string[] }) => {
+    if (!selectedOrder || !selectedWarehouse || !selectedOrderDetail) {
+      throw new Error('Faltan datos de la orden o del producto para registrar el excedente.')
+    }
+    const res = await orderReceptionService.registerExcess({
+      id_orden: selectedOrder.id_orden,
+      id_almacen: selectedWarehouse.id_almacen,
+      id_producto: selectedOrderDetail.id_producto,
+      cajas: payload.cajas,
+      ingresar: payload.ingresar,
+      tags: payload.tags
+    })
+    await recargarRecepcion(selectedOrder.id_orden)
+    setExcedentes(await orderReceptionService.listExcess(selectedOrder.id_orden))
+    return res
+  }
+
   // Liquidación final de la orden
   const handleConfirmLiquidation = async (
     dictamen: 'COMPLETA' | 'FALTANTES' | 'SOBRANTES',
@@ -270,7 +311,7 @@ export function ReceptionsPage({
     try {
       const plan = await packingListService.generateOrderPackingPlan(
         ord,
-        selectedWarehouse?.prefijo_rfid || 'IMP'
+        selectedWarehouse?.prefijo_rfid
       )
       setOrderPackingModal(plan)
     } catch (err: any) {
@@ -462,7 +503,24 @@ export function ReceptionsPage({
       )}
 
       {/* VISTA 3: Vista de Recepción Individual del Producto */}
-      {viewMode === 'product_reception' && selectedOrder && selectedOrderDetail && (
+      {viewMode === 'product_reception' &&
+        selectedOrder &&
+        selectedOrderDetail &&
+        (selectedOrderDetail.producto?.modo_manejo ?? 'PALETIZADO') !== 'PALETIZADO' && (
+          <ItemReceptionView
+            order={selectedOrder}
+            warehouse={selectedWarehouse}
+            orderDetail={selectedOrderDetail}
+            receptionState={receptionState}
+            onRegister={handleRegisterItem}
+            onBack={() => setViewMode('order_reception')}
+          />
+        )}
+
+      {viewMode === 'product_reception' &&
+        selectedOrder &&
+        selectedOrderDetail &&
+        (selectedOrderDetail.producto?.modo_manejo ?? 'PALETIZADO') === 'PALETIZADO' && (
         <ProductReceptionView
           order={selectedOrder}
           warehouse={selectedWarehouse}
@@ -470,6 +528,8 @@ export function ReceptionsPage({
           receptionState={receptionState}
           packingPlan={activePackingPlan}
           onConfirmPallet={handleConfirmPallet}
+          excedentes={excedentes.filter((x) => x.id_producto === selectedOrderDetail.id_producto)}
+          onRegisterExcess={handleRegisterExcess}
           onBack={() => setViewMode('order_reception')}
         />
       )}

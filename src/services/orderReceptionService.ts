@@ -1,7 +1,7 @@
 import { supabase } from '../lib/supabase'
 import { containerService } from './containerService'
 import { packingListService, type OrderPackingPlan } from './packingListService'
-import type { OrderReceptionState, ReceivedPalletLog } from '../types/receptions'
+import type { OrderReceptionState, ReceivedItemLog, ReceivedPalletLog } from '../types/receptions'
 
 /**
  * Recepción de una orden, guardada en Supabase (migración 202611190002):
@@ -31,10 +31,56 @@ const fechaHora = (iso: string | null | undefined) =>
 const mensaje = (err: { message?: string } | null | undefined, porDefecto: string) =>
   (err?.message ?? porDefecto).replace(/^.*?ERROR:\s*/i, '')
 
+/** Paleta tocada al ingresar un excedente: el pucho al que se unió o una paleta nueva con tag de contingencia */
+export interface ExcessPallet {
+  uid_tag: string
+  cajas: number
+  unidades: number
+  tipo: 'COMPLETO' | 'PUCHO'
+  unido: boolean
+}
+
+export interface ExcessRecord {
+  id_excedente: number
+  id_producto: number
+  cajas: number
+  unidades: number
+  estado: 'INGRESADO' | 'PENDIENTE_ERP'
+  tags: string[]
+  fecha: string
+  notas: string | null
+}
+
+type ItemRow = {
+  id_item: number
+  modo: ReceivedItemLog['modo']
+  cajas: number
+  unidades_sueltas: number
+  cantidad: number
+  numero_serie: string | null
+  leido_en: string
+  sesion_recepcion: { id_orden: number; id_producto: number; producto: { sku: string } | null } | null
+}
+
+/** Avance por producto sumando paletas e ingresos sin paleta */
+export function resumenRecibido(state: OrderReceptionState) {
+  const map = new Map<number, { unidades: number; cajas: number; paletas: number; ingresos: number }>()
+  const base = (id: number) => map.get(id) ?? { unidades: 0, cajas: 0, paletas: 0, ingresos: 0 }
+  for (const p of state.paletas_recibidas) {
+    const prev = base(p.id_producto)
+    map.set(p.id_producto, { ...prev, unidades: prev.unidades + p.unidades, cajas: prev.cajas + p.cajas, paletas: prev.paletas + 1 })
+  }
+  for (const i of state.items_recibidos ?? []) {
+    const prev = base(i.id_producto)
+    map.set(i.id_producto, { ...prev, unidades: prev.unidades + i.cantidad, cajas: prev.cajas + i.cajas, ingresos: prev.ingresos + 1 })
+  }
+  return map
+}
+
 export const orderReceptionService = {
   /** Estado de la recepción de una orden, leído de la base. */
   async getOrderReceptionState(id_orden: number): Promise<OrderReceptionState> {
-    const [ordRes, lectRes] = await Promise.all([
+    const [ordRes, lectRes, itemRes] = await Promise.all([
       supabase
         .from('orden_importacion')
         .select(
@@ -49,11 +95,31 @@ export const orderReceptionService = {
         )
         .eq('sesion_recepcion.id_orden', id_orden)
         .eq('valido', true)
+        .order('leido_en', { ascending: true }),
+      supabase
+        .from('recepcion_item')
+        .select(
+          'id_item, modo, cajas, unidades_sueltas, cantidad, numero_serie, leido_en, sesion_recepcion!inner ( id_orden, id_producto, producto ( sku ) )'
+        )
+        .eq('sesion_recepcion.id_orden', id_orden)
         .order('leido_en', { ascending: true })
     ])
 
     if (ordRes.error) throw new Error(mensaje(ordRes.error, 'No se pudo leer la orden.'))
     if (lectRes.error) throw new Error(mensaje(lectRes.error, 'No se pudieron leer las paletas recibidas.'))
+    if (itemRes.error) throw new Error(mensaje(itemRes.error, 'No se pudo leer lo recibido sin paleta.'))
+
+    const items: ReceivedItemLog[] = ((itemRes.data ?? []) as unknown as ItemRow[]).map((i) => ({
+      id_item: Number(i.id_item),
+      id_producto: Number(i.sesion_recepcion?.id_producto),
+      sku: i.sesion_recepcion?.producto?.sku ?? '',
+      modo: i.modo,
+      cajas: Number(i.cajas) || 0,
+      unidades_sueltas: Number(i.unidades_sueltas) || 0,
+      cantidad: Number(i.cantidad) || 0,
+      numero_serie: i.numero_serie,
+      fecha_hora: fechaHora(i.leido_en) ?? ''
+    }))
 
     const ord = ordRes.data as {
       estado: string
@@ -82,8 +148,9 @@ export const orderReceptionService = {
       numero_contenedor_seleccionado: ord.numero_contenedor_recepcion ?? '',
       contenedor_confirmado: Boolean(ord.numero_contenedor_recepcion),
       paletas_recibidas: paletas,
+      items_recibidos: items,
       codigos_liberados: [],
-      estado_recepcion: ord.estado === 'RECIBIDA' ? 'LIQUIDADA' : paletas.length > 0 ? 'EN_CURSO' : 'PENDIENTE',
+      estado_recepcion: ord.estado === 'RECIBIDA' ? 'LIQUIDADA' : paletas.length + items.length > 0 ? 'EN_CURSO' : 'PENDIENTE',
       dictamen: ord.dictamen_recepcion ?? undefined,
       observaciones_liquidacion: ord.observaciones_recepcion ?? undefined,
       fecha_liquidacion: fechaHora(ord.fecha_recepcion)
@@ -108,7 +175,7 @@ export const orderReceptionService = {
     uid_tag: string
     tipo: 'COMPLETO' | 'PUCHO'
     cajas: number
-  }): Promise<{ uid_tag: string; cajas: number; unidades: number }> {
+  }): Promise<{ uid_tag: string; cajas: number; unidades: number; unido_a: string | null; completada: boolean }> {
     const { data, error } = await supabase.rpc('registrar_paleta_recepcion', {
       p_id_orden: params.id_orden,
       p_id_producto: params.id_producto,
@@ -120,8 +187,96 @@ export const orderReceptionService = {
       p_unidades_sueltas: 0
     })
     if (error) throw new Error(mensaje(error, 'No se pudo registrar la paleta.'))
-    const r = data as { uid_tag: string; cajas: number; unidades: number }
-    return { uid_tag: r.uid_tag, cajas: Number(r.cajas) || 0, unidades: Number(r.unidades) || 0 }
+    // Si ya había un pucho en el almacén, la base une las cajas con él (unido_a) y puede completarlo
+    const r = data as { uid_tag: string; cajas: number; unidades: number; unido_a?: string | null; completada?: boolean }
+    return {
+      uid_tag: r.uid_tag,
+      cajas: Number(r.cajas) || 0,
+      unidades: Number(r.unidades) || 0,
+      unido_a: r.unido_a ?? null,
+      completada: Boolean(r.completada)
+    }
+  },
+
+  /**
+   * Ingreso de un producto sin paleta con tag: por caja (cajas + sueltas), serializado (un equipo por número
+   * de serie) o suelto en campo (cantidad entera). Entra al stock y queda en la sesión de la orden.
+   */
+  async recordItemReception(params: {
+    id_orden: number
+    id_almacen: number
+    id_producto: number
+    datos: { cajas?: number; unidades_sueltas?: number; numero_serie?: string; cantidad?: number }
+  }): Promise<{ cantidad: number; cajas: number; unidades_sueltas: number; numero_serie: string | null; detalle: string }> {
+    const { data, error } = await supabase.rpc('registrar_item_recepcion', {
+      p_id_orden: params.id_orden,
+      p_id_producto: params.id_producto,
+      p_id_almacen: params.id_almacen,
+      p_datos: params.datos
+    })
+    if (error) throw new Error(mensaje(error, 'No se pudo registrar el ingreso.'))
+    const r = data as { cantidad: number; cajas: number; unidades_sueltas: number; numero_serie: string | null; detalle: string }
+    return {
+      cantidad: Number(r.cantidad) || 0,
+      cajas: Number(r.cajas) || 0,
+      unidades_sueltas: Number(r.unidades_sueltas) || 0,
+      numero_serie: r.numero_serie ?? null,
+      detalle: r.detalle ?? ''
+    }
+  },
+
+  /**
+   * Excedente que llegó en el contenedor. ingresar=true: se sube al ERP ahora y entra al stock uniéndose al pucho
+   * del almacén (las paletas o el pucho nuevo toman tags de contingencia). ingresar=false: solo se anota; el stock
+   * se suma después desde Inventario > Ingresar.
+   */
+  async registerExcess(params: {
+    id_orden: number
+    id_almacen: number
+    id_producto: number
+    cajas: number
+    ingresar: boolean
+    tags: string[]
+    notas?: string
+  }): Promise<{ estado: 'INGRESADO' | 'PENDIENTE_ERP'; cajas: number; unidades: number; tags_usados: string[]; paletas: ExcessPallet[] }> {
+    const { data, error } = await supabase.rpc('registrar_excedente_recepcion', {
+      p_id_orden: params.id_orden,
+      p_id_producto: params.id_producto,
+      p_id_almacen: params.id_almacen,
+      p_cajas: params.cajas,
+      p_ingresar: params.ingresar,
+      p_tags: params.tags,
+      p_notas: params.notas ?? null
+    })
+    if (error) throw new Error(mensaje(error, 'No se pudo registrar el excedente.'))
+    const r = data as { estado: 'INGRESADO' | 'PENDIENTE_ERP'; cajas: number; unidades: number; tags_usados?: string[]; paletas?: ExcessPallet[] }
+    return {
+      estado: r.estado,
+      cajas: Number(r.cajas) || 0,
+      unidades: Number(r.unidades) || 0,
+      tags_usados: r.tags_usados ?? [],
+      paletas: r.paletas ?? []
+    }
+  },
+
+  /** Excedentes anotados en la orden (ingresados o pendientes de subir al ERP). */
+  async listExcess(idOrden: number): Promise<ExcessRecord[]> {
+    const { data, error } = await supabase
+      .from('excedente_recepcion')
+      .select('id_excedente, id_producto, cajas, unidades, estado, tags, fecha, notas')
+      .eq('id_orden', idOrden)
+      .order('fecha', { ascending: true })
+    if (error) throw new Error(mensaje(error, 'No se pudieron leer los excedentes.'))
+    return (data ?? []).map((r: any) => ({
+      id_excedente: Number(r.id_excedente),
+      id_producto: Number(r.id_producto),
+      cajas: Number(r.cajas) || 0,
+      unidades: Number(r.unidades) || 0,
+      estado: r.estado,
+      tags: r.tags ?? [],
+      fecha: r.fecha,
+      notas: r.notas ?? null
+    }))
   },
 
   /** Liquida la orden: la pasa a recibida, guarda el dictamen y libera los tags sin usar. */

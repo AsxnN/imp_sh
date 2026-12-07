@@ -2,7 +2,7 @@ import * as XLSX from 'xlsx'
 import { supabase } from '../lib/supabase'
 
 /** Modo de manejo del producto (lo define su categoría). */
-export type PackingMode = 'PALETIZADO' | 'PICKING_CAJA' | 'SERIALIZADO'
+export type PackingMode = 'PALETIZADO' | 'PICKING_CAJA' | 'SERIALIZADO' | 'SUELTO_CAMPO'
 
 export interface PalletTagItem {
   bulto_numero: number
@@ -25,6 +25,8 @@ export interface ProductPackingSummary {
   modo?: PackingMode
   /** CAJA, PAQUETE, BOLSA, ROLLO o FARDO */
   tipo_empaque?: string
+  /** Unidad en que se cuenta lo suelto (VARILLA, BOLSA, M3…) */
+  unidad_medida?: string
   /** true si el producto paletizado no tiene regla de empaque registrada */
   sin_regla?: boolean
   cantidad_pedida: number
@@ -56,6 +58,8 @@ export interface OrderPackingPlan {
   total_series?: number
   /** Cajas de productos que se reciben por caja, sin paleta */
   total_cajas_sueltas?: number
+  /** Unidades que llegan sueltas, sin caja (fierro, cemento…) */
+  total_sueltos?: number
   peso_total_kg?: number | null
   volumen_total_m3?: number | null
   generado_en?: string
@@ -88,23 +92,29 @@ interface ProductRule {
   nombre: string
   modo: PackingMode
   tipo_empaque: string
+  unidad_medida: string | null
   unidades_por_caja: number | null
   cajas_por_paleta: number | null
   peso_unitario_kg: number | null
   volumen_caja_m3: number | null
 }
 
+/**
+ * Códigos de contingencia de la orden. En la recepción, el excedente que se ingresa se une primero al pucho
+ * del almacén; si de ahí salen paletas o un pucho nuevo, toman sus tags de estos códigos.
+ */
 const CONTINGENCIA = 5
 
 function normalizarModo(m?: string | null): PackingMode {
   const v = (m || '').toUpperCase()
-  return v === 'PICKING_CAJA' || v === 'SERIALIZADO' ? v : 'PALETIZADO'
+  return v === 'PICKING_CAJA' || v === 'SERIALIZADO' || v === 'SUELTO_CAMPO' ? v : 'PALETIZADO'
 }
 
 function numeroDeTag(uid: string, prefix: string): number | null {
   if (!uid || !uid.toUpperCase().startsWith(prefix)) return null
-  const numStr = uid.slice(prefix.length).replace(/\D/g, '')
-  return numStr ? parseInt(numStr, 10) : null
+  // Solo prefijo + número (ALM00012); ALMDEPRU00012 es de otro prefijo y no cuenta
+  const numStr = uid.slice(prefix.length)
+  return /^\d+$/.test(numStr) ? parseInt(numStr, 10) : null
 }
 
 function tagsDelPlan(plan: any): PalletTagItem[] {
@@ -124,6 +134,169 @@ export function getReservedTagsFromAllOrders(_cleanPrefix: string, _excludeOrder
   return new Set<number>()
 }
 
+type ResumenBase = Pick<
+  ProductPackingSummary,
+  'id_producto' | 'sku' | 'nombre' | 'modo' | 'tipo_empaque' | 'unidad_medida' | 'cantidad_pedida' | 'peso_estimado_kg' | 'paletas'
+>
+
+/** Cajas, paletas completas y pucho de un producto según su modo y su empaque (sin códigos todavía). */
+function resumirProducto(
+  base: ResumenBase,
+  modo: PackingMode,
+  unidCaja: number | null,
+  cajasPal: number | null,
+  volumenCaja: number | null
+): ProductPackingSummary {
+  const cantidad = base.cantidad_pedida
+  // Serializado (un equipo, una serie) y suelto en campo (se cuenta en su unidad): no van en cajas ni paletas
+  if (modo === 'SERIALIZADO' || modo === 'SUELTO_CAMPO') {
+    return {
+      ...base,
+      unidades_por_caja: 1,
+      cajas_por_paleta: 0,
+      unidades_por_paleta: 0,
+      cajas_totales: 0,
+      paletas_completas: 0,
+      cajas_pucho: 0,
+      unidades_pucho: 0,
+      total_bultos: 0,
+      volumen_estimado_m3: null
+    }
+  }
+
+  const uc = unidCaja || 1
+  const cajasTotales = Math.ceil(cantidad / uc)
+  const volumen = volumenCaja ? Number((volumenCaja * cajasTotales).toFixed(3)) : null
+
+  if (modo === 'PICKING_CAJA') {
+    // Sin unidades por caja no se inventan cajas: se anotan al llegar, en el packing list
+    if (!unidCaja) {
+      return {
+        ...base,
+        sin_regla: true,
+        unidades_por_caja: 0,
+        cajas_por_paleta: 0,
+        unidades_por_paleta: 0,
+        cajas_totales: 0,
+        paletas_completas: 0,
+        cajas_pucho: 0,
+        unidades_pucho: 0,
+        total_bultos: 0,
+        volumen_estimado_m3: null
+      }
+    }
+    return {
+      ...base,
+      sin_regla: false,
+      unidades_por_caja: uc,
+      cajas_por_paleta: 0,
+      unidades_por_paleta: 0,
+      cajas_totales: cajasTotales,
+      paletas_completas: 0,
+      cajas_pucho: 0,
+      // unidades de la última caja incompleta (caja abierta)
+      unidades_pucho: cantidad % uc,
+      total_bultos: 0,
+      volumen_estimado_m3: volumen
+    }
+  }
+
+  // PALETIZADO: requiere regla completa; sin ella no se inventan paletas
+  if (!unidCaja || !cajasPal) {
+    return {
+      ...base,
+      sin_regla: true,
+      unidades_por_caja: unidCaja || 0,
+      cajas_por_paleta: cajasPal || 0,
+      unidades_por_paleta: 0,
+      cajas_totales: unidCaja ? cajasTotales : 0,
+      paletas_completas: 0,
+      cajas_pucho: 0,
+      unidades_pucho: 0,
+      total_bultos: 0,
+      volumen_estimado_m3: volumen
+    }
+  }
+
+  const unidPal = unidCaja * cajasPal
+  const paletasCompletas = Math.floor(cantidad / unidPal)
+  const restantes = cantidad % unidPal
+  const cajasPucho = restantes > 0 ? Math.ceil(restantes / unidCaja) : 0
+  return {
+    ...base,
+    sin_regla: false,
+    unidades_por_caja: unidCaja,
+    cajas_por_paleta: cajasPal,
+    unidades_por_paleta: unidPal,
+    cajas_totales: cajasTotales,
+    paletas_completas: paletasCompletas,
+    cajas_pucho: cajasPucho,
+    unidades_pucho: restantes,
+    total_bultos: paletasCompletas + (cajasPucho > 0 ? 1 : 0),
+    volumen_estimado_m3: volumen
+  }
+}
+
+/** Un código por paleta completa y uno para el pucho, en orden, desde el número de bulto dado. */
+function codigosDePaletas(s: ProductPackingSummary, tags: string[], primerBulto: number): PalletTagItem[] {
+  const items: PalletTagItem[] = []
+  for (let i = 0; i < s.paletas_completas; i++) {
+    items.push({
+      bulto_numero: primerBulto + items.length,
+      uid_tag: tags[items.length],
+      id_producto: s.id_producto,
+      sku: s.sku,
+      nombre: s.nombre,
+      tipo: 'COMPLETO',
+      cajas: s.cajas_por_paleta,
+      unidades: s.unidades_por_paleta,
+      notas: `Paleta completa ${i + 1} de ${s.paletas_completas}`
+    })
+  }
+  if (s.cajas_pucho > 0) {
+    items.push({
+      bulto_numero: primerBulto + items.length,
+      uid_tag: tags[items.length],
+      id_producto: s.id_producto,
+      sku: s.sku,
+      nombre: s.nombre,
+      tipo: 'PUCHO',
+      cajas: s.cajas_pucho,
+      unidades: s.unidades_pucho,
+      notas: `Pucho de ${s.cajas_pucho} caja(s)`
+    })
+  }
+  return items
+}
+
+/** Totales del plan a partir de sus productos. */
+function totalesDelPlan(productos: ProductPackingSummary[]) {
+  const sumNullable = (vals: Array<number | null | undefined>) => {
+    const nums = vals.filter((v): v is number => typeof v === 'number')
+    return nums.length ? Number(nums.reduce((a, b) => a + b, 0).toFixed(3)) : null
+  }
+  return {
+    total_unidades: productos.reduce((a, s) => a + s.cantidad_pedida, 0),
+    total_cajas: productos.reduce((a, s) => a + s.cajas_totales, 0),
+    total_paletas_completas: productos.reduce((a, s) => a + s.paletas_completas, 0),
+    total_puchos: productos.reduce((a, s) => a + (s.cajas_pucho > 0 ? 1 : 0), 0),
+    total_bultos_previstos: productos.reduce((a, s) => a + s.total_bultos, 0),
+    total_series: productos.filter((s) => s.modo === 'SERIALIZADO').reduce((a, s) => a + s.cantidad_pedida, 0),
+    total_cajas_sueltas: productos.filter((s) => s.modo === 'PICKING_CAJA').reduce((a, s) => a + s.cajas_totales, 0),
+    total_sueltos: productos.filter((s) => s.modo === 'SUELTO_CAMPO').reduce((a, s) => a + s.cantidad_pedida, 0),
+    peso_total_kg: sumNullable(productos.map((s) => s.peso_estimado_kg)),
+    volumen_total_m3: sumNullable(productos.map((s) => s.volumen_estimado_m3))
+  }
+}
+
+export interface EmpaqueVisto {
+  unidades_por_caja: number
+  /** Solo paletizado */
+  cajas_por_camada?: number
+  /** Solo paletizado */
+  numero_camadas?: number
+}
+
 export const packingListService = {
   // 1. Reglas de empaque y modo de cada producto (vista v_producto_detalle)
   async getProductRules(): Promise<{ byId: Map<number, ProductRule>; byName: Map<string, ProductRule> }> {
@@ -132,7 +305,7 @@ export const packingListService = {
     const { data, error } = await supabase
       .from('v_producto_detalle')
       .select(
-        'id_producto, sku, nombre, modo_manejo, tipo_empaque, unidades_por_caja, cajas_por_paleta, peso_unitario_kg, volumen_caja_m3'
+        'id_producto, sku, nombre, modo_manejo, tipo_empaque, unidad_medida, unidades_por_caja, cajas_por_paleta, peso_unitario_kg, volumen_caja_m3'
       )
     if (error) throw new Error(`No se pudieron leer las reglas de empaque: ${error.message}`)
     for (const p of (data || []) as any[]) {
@@ -142,6 +315,7 @@ export const packingListService = {
         nombre: p.nombre || 'Producto sin nombre',
         modo: normalizarModo(p.modo_manejo),
         tipo_empaque: p.tipo_empaque || 'CAJA',
+        unidad_medida: p.unidad_medida || null,
         unidades_por_caja: Number(p.unidades_por_caja) > 0 ? Number(p.unidades_por_caja) : null,
         cajas_por_paleta: Number(p.cajas_por_paleta) > 0 ? Number(p.cajas_por_paleta) : null,
         peso_unitario_kg: Number(p.peso_unitario_kg) > 0 ? Number(p.peso_unitario_kg) : null,
@@ -190,9 +364,20 @@ export const packingListService = {
   },
 
   // 3. Lote de códigos libres: excluye tags físicos activos y reservas de otras órdenes
-  async getAvailableTagBatch(prefix: string, countNeeded: number, currentOrderNumber?: string): Promise<string[]> {
-    const cleanPrefix = (prefix || 'IMP').trim().toUpperCase()
+  async getAvailableTagBatch(
+    prefix: string,
+    countNeeded: number,
+    currentOrderNumber?: string,
+    propios: string[] = []
+  ): Promise<string[]> {
+    const cleanPrefix = (prefix || '').trim().toUpperCase()
+    if (!cleanPrefix) throw new Error('Falta el prefijo del almacén para generar los códigos.')
     const occupied = await this.getReservedTagNumbers(cleanPrefix, currentOrderNumber)
+    // Códigos que la orden ya tiene en su plan (al completar un producto no se pueden repetir)
+    for (const uid of propios) {
+      const n = numeroDeTag(uid, cleanPrefix)
+      if (n !== null) occupied.add(n)
+    }
 
     const { data: tags, error } = await supabase
       .from('etiqueta_rfid')
@@ -248,6 +433,33 @@ export const packingListService = {
   },
 
   /**
+   * Prefijo de los códigos de una orden: el del almacén al que llega (el de su plantilla).
+   * Nunca se inventa uno: si la orden no tiene almacén, avisa.
+   */
+  async resolverPrefijoOrden(order: { numero_orden: string; snapshot_proyeccion?: any }, sugerido?: string | null): Promise<string> {
+    const snap = order.snapshot_proyeccion || {}
+    let idPlantilla: number | null = snap.templateId ?? null
+    if (!idPlantilla) {
+      const { data } = await supabase.from('orden_importacion').select('id_plantilla').eq('numero_orden', order.numero_orden).maybeSingle()
+      idPlantilla = (data as { id_plantilla?: number | null } | null)?.id_plantilla ?? null
+    }
+    if (idPlantilla) {
+      const { data } = await supabase
+        .from('plantilla_proyeccion')
+        .select('almacen ( prefijo_rfid )')
+        .eq('id_plantilla', idPlantilla)
+        .maybeSingle()
+      const pref = (data as { almacen?: { prefijo_rfid?: string | null } | null } | null)?.almacen?.prefijo_rfid
+      if (pref) return pref.trim().toUpperCase()
+    }
+    const otro = (snap.warehousePrefix || sugerido || '').trim().toUpperCase()
+    if (otro) return otro
+    throw new Error(
+      `La orden ${order.numero_orden} no tiene almacén de destino: asigna un almacén a su plantilla para generar los códigos con su prefijo.`
+    )
+  },
+
+  /**
    * 6. Generar (o reutilizar) el packing list de una orden.
    * - Si la orden ya tiene un plan guardado en Supabase, se devuelve tal cual (los códigos no cambian).
    * - Las cantidades salen de `detalles` o, si no hay, de las cantidades aprobadas (`approval_summary`).
@@ -268,11 +480,10 @@ export const packingListService = {
         producto?: { sku: string; nombre: string } | null
       }>
     },
-    warehousePrefix: string = 'IMP',
+    warehousePrefix?: string | null,
     options: { persist?: boolean; regenerate?: boolean } = {}
   ): Promise<OrderPackingPlan> {
     const persist = options.persist !== false
-    const prefix = (warehousePrefix || 'IMP').trim().toUpperCase()
 
     if (!options.regenerate) {
       const saved = await this.getSavedPlan(order.numero_orden).catch(() => null)
@@ -281,6 +492,9 @@ export const packingListService = {
         return existing as OrderPackingPlan
       }
     }
+
+    // El prefijo sale del almacén de la orden (su plantilla); el que se pase es solo respaldo
+    const prefix = await this.resolverPrefijoOrden(order, warehousePrefix)
 
     const rules = await this.getProductRules()
 
@@ -318,83 +532,13 @@ export const packingListService = {
         nombre: rule?.nombre || l.nombre || 'Producto sin nombre',
         modo,
         tipo_empaque: rule?.tipo_empaque || 'CAJA',
+        unidad_medida: rule?.unidad_medida || undefined,
         cantidad_pedida: cantidad,
         peso_estimado_kg: rule?.peso_unitario_kg ? Number((rule.peso_unitario_kg * cantidad).toFixed(2)) : null,
         paletas: [] as PalletTagItem[]
       }
 
-      if (modo === 'SERIALIZADO') {
-        summaries.push({
-          ...base,
-          unidades_por_caja: 1,
-          cajas_por_paleta: 0,
-          unidades_por_paleta: 0,
-          cajas_totales: 0,
-          paletas_completas: 0,
-          cajas_pucho: 0,
-          unidades_pucho: 0,
-          total_bultos: 0,
-          volumen_estimado_m3: null
-        })
-        continue
-      }
-
-      const uc = unidCaja || 1
-      const cajasTotales = Math.ceil(cantidad / uc)
-      const volumen = rule?.volumen_caja_m3 ? Number((rule.volumen_caja_m3 * cajasTotales).toFixed(3)) : null
-
-      if (modo === 'PICKING_CAJA') {
-        summaries.push({
-          ...base,
-          sin_regla: !unidCaja,
-          unidades_por_caja: uc,
-          cajas_por_paleta: 0,
-          unidades_por_paleta: 0,
-          cajas_totales: cajasTotales,
-          paletas_completas: 0,
-          cajas_pucho: 0,
-          // unidades de la última caja incompleta (caja abierta)
-          unidades_pucho: cantidad % uc,
-          total_bultos: 0,
-          volumen_estimado_m3: volumen
-        })
-        continue
-      }
-
-      // PALETIZADO: requiere regla completa; sin ella no se inventan paletas
-      if (!unidCaja || !cajasPal) {
-        summaries.push({
-          ...base,
-          sin_regla: true,
-          unidades_por_caja: unidCaja || 0,
-          cajas_por_paleta: cajasPal || 0,
-          unidades_por_paleta: 0,
-          cajas_totales: unidCaja ? cajasTotales : 0,
-          paletas_completas: 0,
-          cajas_pucho: 0,
-          unidades_pucho: 0,
-          total_bultos: 0,
-          volumen_estimado_m3: volumen
-        })
-        continue
-      }
-
-      const unidPal = unidCaja * cajasPal
-      const paletasCompletas = Math.floor(cantidad / unidPal)
-      const restantes = cantidad % unidPal
-      const cajasPucho = restantes > 0 ? Math.ceil(restantes / unidCaja) : 0
-      summaries.push({
-        ...base,
-        unidades_por_caja: unidCaja,
-        cajas_por_paleta: cajasPal,
-        unidades_por_paleta: unidPal,
-        cajas_totales: cajasTotales,
-        paletas_completas: paletasCompletas,
-        cajas_pucho: cajasPucho,
-        unidades_pucho: restantes,
-        total_bultos: paletasCompletas + (cajasPucho > 0 ? 1 : 0),
-        volumen_estimado_m3: volumen
-      })
+      summaries.push(resumirProducto(base, modo, unidCaja, cajasPal, rule?.volumen_caja_m3 ?? null))
     }
 
     if (summaries.length === 0) {
@@ -415,36 +559,11 @@ export const packingListService = {
     const allPalletTags: PalletTagItem[] = []
     for (const s of summaries) {
       if (s.modo !== 'PALETIZADO' || s.sin_regla) continue
-      for (let i = 0; i < s.paletas_completas; i++) {
-        const item: PalletTagItem = {
-          bulto_numero: bultoSeq++,
-          uid_tag: tags[tagIndex++],
-          id_producto: s.id_producto,
-          sku: s.sku,
-          nombre: s.nombre,
-          tipo: 'COMPLETO',
-          cajas: s.cajas_por_paleta,
-          unidades: s.unidades_por_paleta,
-          notas: `Paleta completa ${i + 1} de ${s.paletas_completas}`
-        }
-        s.paletas.push(item)
-        allPalletTags.push(item)
-      }
-      if (s.cajas_pucho > 0) {
-        const item: PalletTagItem = {
-          bulto_numero: bultoSeq++,
-          uid_tag: tags[tagIndex++],
-          id_producto: s.id_producto,
-          sku: s.sku,
-          nombre: s.nombre,
-          tipo: 'PUCHO',
-          cajas: s.cajas_pucho,
-          unidades: s.unidades_pucho,
-          notas: `Pucho de ${s.cajas_pucho} caja(s)`
-        }
-        s.paletas.push(item)
-        allPalletTags.push(item)
-      }
+      const items = codigosDePaletas(s, tags.slice(tagIndex, tagIndex + s.total_bultos), bultoSeq)
+      tagIndex += items.length
+      bultoSeq += items.length
+      s.paletas.push(...items)
+      allPalletTags.push(...items)
     }
 
     const contingencyTags: PalletTagItem[] = []
@@ -463,26 +582,13 @@ export const packingListService = {
       }
     }
 
-    const sumNullable = (vals: Array<number | null | undefined>) => {
-      const nums = vals.filter((v): v is number => typeof v === 'number')
-      return nums.length ? Number(nums.reduce((a, b) => a + b, 0).toFixed(3)) : null
-    }
-
     const finalPlan: OrderPackingPlan = {
       numero_orden: order.numero_orden,
       contenedor: order.tipo_contenedor || '40FT',
       proveedor: order.proveedor?.razon_social || order.proveedor?.nombre || 'Proveedor por definir',
       fecha_emision: order.fecha_emision || new Date().toISOString().split('T')[0],
       prefijo_almacen: prefix,
-      total_unidades: summaries.reduce((a, s) => a + s.cantidad_pedida, 0),
-      total_cajas: summaries.reduce((a, s) => a + s.cajas_totales, 0),
-      total_paletas_completas: summaries.reduce((a, s) => a + s.paletas_completas, 0),
-      total_puchos: summaries.reduce((a, s) => a + (s.cajas_pucho > 0 ? 1 : 0), 0),
-      total_bultos_previstos: totalBultos,
-      total_series: summaries.filter((s) => s.modo === 'SERIALIZADO').reduce((a, s) => a + s.cantidad_pedida, 0),
-      total_cajas_sueltas: summaries.filter((s) => s.modo === 'PICKING_CAJA').reduce((a, s) => a + s.cajas_totales, 0),
-      peso_total_kg: sumNullable(summaries.map((s) => s.peso_estimado_kg)),
-      volumen_total_m3: sumNullable(summaries.map((s) => s.volumen_estimado_m3)),
+      ...totalesDelPlan(summaries),
       generado_en: new Date().toISOString(),
       productos: summaries,
       etiquetas_bultos: allPalletTags,
@@ -492,6 +598,86 @@ export const packingListService = {
     // Congelar el plan y sus códigos en Supabase (sin tocar la proyección)
     if (persist) await this.savePackingPlanToOrder(order.numero_orden, finalPlan)
     return finalPlan
+  },
+
+  /**
+   * 6.0. Empaque visto en la mercadería: lo guarda en el producto (regla de empaque del catálogo)
+   * y genera solo los códigos de ese producto. Los códigos que ya tenían los demás productos no cambian.
+   */
+  async completarEmpaqueProducto(plan: OrderPackingPlan, idProducto: number, visto: EmpaqueVisto): Promise<OrderPackingPlan> {
+    const actual = plan.productos.find((p) => p.id_producto === idProducto)
+    if (!actual) throw new Error('El producto no está en este packing list.')
+    if (!actual.sin_regla) throw new Error(`${actual.nombre} ya tiene su empaque y sus códigos.`)
+    const modo: PackingMode = actual.modo ?? 'PALETIZADO'
+    const paletizado = modo === 'PALETIZADO'
+    const entero = (n: number | undefined) => Number.isInteger(n) && (n as number) > 0
+    if (!entero(visto.unidades_por_caja)) throw new Error('Las unidades por caja deben ser un número entero mayor que cero.')
+    if (paletizado && (!entero(visto.cajas_por_camada) || !entero(visto.numero_camadas))) {
+      throw new Error('Las cajas por cama y el número de camas deben ser números enteros mayores que cero.')
+    }
+    const porCama = paletizado ? (visto.cajas_por_camada as number) : 1
+    const camas = paletizado ? (visto.numero_camadas as number) : 1
+
+    // 1. Guardar el empaque en el producto
+    const { error } = await (supabase.from('regla_empaque') as any).upsert(
+      {
+        id_producto: idProducto,
+        unidades_por_caja: visto.unidades_por_caja,
+        cajas_por_camada: porCama,
+        numero_camadas: camas,
+        permite_puchos: paletizado
+      },
+      { onConflict: 'id_producto' }
+    )
+    if (error) {
+      throw new Error(
+        error.code === '42501'
+          ? 'Solo el Administrador o el Comprador pueden guardar el empaque del producto.'
+          : `No se pudo guardar el empaque: ${error.message}`
+      )
+    }
+
+    // 2. Recalcular el producto con su empaque
+    const resumen = resumirProducto(
+      { ...actual, paletas: [] },
+      modo,
+      visto.unidades_por_caja,
+      paletizado ? porCama * camas : null,
+      actual.cajas_totales && actual.volumen_estimado_m3 ? actual.volumen_estimado_m3 / actual.cajas_totales : null
+    )
+
+    // 3. Códigos nuevos solo para este producto (más la contingencia si el plan aún no tenía)
+    const propios = [...plan.etiquetas_bultos, ...plan.etiquetas_reserva].map((t) => t.uid_tag)
+    const faltaContingencia = plan.etiquetas_reserva.length === 0 && resumen.total_bultos > 0
+    const pedir = resumen.total_bultos + (faltaContingencia ? CONTINGENCIA : 0)
+    const tags = pedir > 0 ? await this.getAvailableTagBatch(plan.prefijo_almacen, pedir, plan.numero_orden, propios) : []
+    let siguiente = [...plan.etiquetas_bultos, ...plan.etiquetas_reserva].reduce((m, t) => Math.max(m, t.bulto_numero || 0), 0) + 1
+    const items = paletizado ? codigosDePaletas(resumen, tags.slice(0, resumen.total_bultos), siguiente) : []
+    siguiente += items.length
+    resumen.paletas = items
+    const reserva: PalletTagItem[] = faltaContingencia
+      ? tags.slice(resumen.total_bultos).map((uid, c) => ({
+          bulto_numero: siguiente + c,
+          uid_tag: uid,
+          sku: 'EXCEDENTE',
+          nombre: 'Reserva para paletas no previstas',
+          tipo: 'RESERVA_EXCEDENTE' as const,
+          cajas: 0,
+          unidades: 0,
+          notas: `Código de contingencia ${c + 1} de ${CONTINGENCIA}`
+        }))
+      : []
+
+    const productos = plan.productos.map((p) => (p === actual ? resumen : p))
+    const nuevo: OrderPackingPlan = {
+      ...plan,
+      ...totalesDelPlan(productos),
+      productos,
+      etiquetas_bultos: [...plan.etiquetas_bultos, ...items],
+      etiquetas_reserva: [...plan.etiquetas_reserva, ...reserva]
+    }
+    await this.savePackingPlanToOrder(plan.numero_orden, nuevo)
+    return nuevo
   },
 
   // 6.1. Liberar formalmente códigos no utilizados en el plan
@@ -511,7 +697,9 @@ export const packingListService = {
   // 7. Exportar a Excel (.xlsx)
   exportPackingListToExcel(plan: OrderPackingPlan): void {
     const wb = XLSX.utils.book_new()
-    const modoLabel = (m?: PackingMode) => (m === 'PICKING_CAJA' ? 'Por caja' : m === 'SERIALIZADO' ? 'Serializado' : 'Paletizado')
+    const modoLabel = (m?: PackingMode) =>
+      m === 'PICKING_CAJA' ? 'Por caja' : m === 'SERIALIZADO' ? 'Serializado' : m === 'SUELTO_CAMPO' ? 'Suelto en campo' : 'Paletizado'
+    const sinCaja = (m?: PackingMode) => m === 'SERIALIZADO' || m === 'SUELTO_CAMPO'
 
     const resumenData: any[][] = [
       ['Importaciones Shalom · Packing list'],
@@ -542,15 +730,17 @@ export const packingListService = {
         p.nombre,
         modoLabel(p.modo),
         p.cantidad_pedida,
-        p.modo === 'SERIALIZADO' ? '—' : p.unidades_por_caja || '—',
+        sinCaja(p.modo) ? '—' : p.unidades_por_caja || '—',
         p.modo === 'PALETIZADO' || !p.modo ? p.cajas_por_paleta || '—' : '—',
-        p.modo === 'SERIALIZADO' ? '—' : p.cajas_totales,
+        sinCaja(p.modo) ? '—' : p.cajas_totales,
         p.paletas_completas,
         p.cajas_pucho,
         p.total_bultos,
         p.modo === 'SERIALIZADO'
           ? `${p.cantidad_pedida} número(s) de serie`
-          : p.paletas.map((t) => t.uid_tag).join(', ') || (p.sin_regla ? 'Sin regla de empaque' : '—')
+          : p.modo === 'SUELTO_CAMPO'
+            ? `Se cuenta suelto (${(p.unidad_medida || 'unidad').toLowerCase()})`
+          : p.paletas.map((t) => t.uid_tag).join(', ') || (p.sin_regla ? 'Paletizado por definir' : '—')
       ])
     })
     resumenData.push([

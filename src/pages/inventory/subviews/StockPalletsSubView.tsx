@@ -1,4 +1,5 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
+import { supabase } from '../../../lib/supabase'
 import type { PalletRecord } from '../../../types/locations'
 import { MODO_INFO, formatoNumero, nombreEmpaque, type ModoActivo } from '../../products/empaque'
 import type { UnidadSerializada } from '../../products/types'
@@ -23,6 +24,9 @@ type Props = {
 }
 
 type Nivel = 'ROJO' | 'AMARILLO' | 'VERDE'
+
+/** Órdenes que aportaron cajas a una paleta (la primera es con la que se creó) */
+type Aporte = { numero_orden: string; cajas: number }
 
 const NIVEL: Record<Nivel, { label: string; tone: string; orden: number }> = {
   ROJO: { label: 'Crítico', tone: 'is-danger', orden: 0 },
@@ -53,6 +57,39 @@ export function StockPalletsSubView({
   const [modoFilter, setModoFilter] = useState<'ALL' | ModoActivo>('ALL')
   const [nivelFilter, setNivelFilter] = useState<'ALL' | Nivel>('ALL')
   const [expanded, setExpanded] = useState<number | null>(null)
+  const [aportes, setAportes] = useState<Map<number, Aporte[]>>(new Map())
+
+  // Al abrir un producto, se lee de qué orden viene cada paleta
+  useEffect(() => {
+    if (expanded == null) return
+    const ids = activePallets.filter((p) => p.id_producto === expanded).map((p) => p.id_etiqueta)
+    if (ids.length === 0) return
+    let vivo = true
+    void supabase
+      .from('etiqueta_aporte_orden')
+      .select('id_etiqueta, cajas, fecha, orden_importacion ( numero_orden )')
+      .in('id_etiqueta', ids)
+      .order('fecha')
+      .then(({ data }) => {
+        if (!vivo) return
+        setAportes((prev) => {
+          const next = new Map(prev)
+          for (const id of ids) next.set(id, [])
+          for (const r of (data ?? []) as unknown as { id_etiqueta: number; cajas: number; orden_importacion: { numero_orden: string } | null }[]) {
+            const lista = next.get(r.id_etiqueta) ?? []
+            const numero = r.orden_importacion?.numero_orden ?? 'Sin número'
+            const ya = lista.find((a) => a.numero_orden === numero)
+            if (ya) ya.cajas += Number(r.cajas) || 0
+            else lista.push({ numero_orden: numero, cajas: Number(r.cajas) || 0 })
+            next.set(r.id_etiqueta, lista)
+          }
+          return next
+        })
+      })
+    return () => {
+      vivo = false
+    }
+  }, [expanded, activePallets])
 
   const productById = useMemo(() => new Map(allProducts.map((p) => [p.id_producto, p])), [allProducts])
 
@@ -201,7 +238,7 @@ export function StockPalletsSubView({
                           <span className="mp-main">{pres.principal}</span>
                           {pres.detalle && <span className="mp-sub">{pres.detalle}</span>}
                           {producto && !producto.tiene_regla && pres.modo !== 'SERIALIZADO' && (
-                            <span className="mp-missing">Falta la regla de empaque</span>
+                            <span className="mp-missing">Paletizado por definir</span>
                           )}
                         </td>
                         <td className="num-col">
@@ -273,6 +310,7 @@ export function StockPalletsSubView({
                                     Unidades
                                   </th>
                                   <th scope="col">Ubicación</th>
+                                  <th scope="col">Orden</th>
                                 </tr>
                               </thead>
                               <tbody>
@@ -298,6 +336,15 @@ export function StockPalletsSubView({
                                           ) : (
                                             p.codigo_ubicacion ?? <span className="inv-campo">Sin ubicación</span>
                                           )}
+                                        </td>
+                                        <td>
+                                          {(() => {
+                                            const lista = aportes.get(p.id_etiqueta)
+                                            if (!lista) return <span className="inv-campo">Cargando…</span>
+                                            if (lista.length === 0) return <span className="inv-campo">Ingreso sin orden</span>
+                                            if (lista.length === 1) return lista[0].numero_orden
+                                            return lista.map((a) => `${a.numero_orden} (${formatoNumero(a.cajas)})`).join(', ')
+                                          })()}
                                         </td>
                                       </tr>
                                     )

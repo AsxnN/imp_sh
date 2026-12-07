@@ -43,6 +43,9 @@ function NewOrderForm({ onClose, onSubmit, templates, existingOrderNumbers, supp
   const [descripcion, setDescripcion] = useState('')
   const [idProveedor, setIdProveedor] = useState(() => (suppliers.length === 1 ? String(suppliers[0].id_proveedor) : ''))
   const [tipoContenedor, setTipoContenedor] = useState<Contenedor>('40FT')
+  // Plantilla de proyección: define columnas y fórmulas (Importaciones, Store…)
+  const [idPlantilla, setIdPlantilla] = useState<number | null>(() => templates[0]?.id_plantilla ?? null)
+  const plantilla = templates.find((t) => t.id_plantilla === idPlantilla) ?? templates[0]
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
@@ -71,15 +74,13 @@ function NewOrderForm({ onClose, onSubmit, templates, existingOrderNumbers, supp
     setErrorMsg(null)
     if (!cleanNum) return setErrorMsg('Escribe el número de la orden.')
     if (duplicada) return setErrorMsg(`La orden ${cleanNum} ya existe. Usa otro número.`)
-    // La plantilla (fórmulas de cálculo) se asigna sola: la primera activa
-    const idPlantilla = templates[0]?.id_plantilla
-    if (!idPlantilla) return setErrorMsg('No hay plantillas de cálculo activas.')
+    if (!plantilla) return setErrorMsg('No hay plantillas de cálculo activas.')
     setIsSubmitting(true)
     try {
       await onSubmit({
         numero_orden: cleanNum,
         descripcion: descripcion.trim() || `Orden ${cleanNum}`,
-        id_plantilla: idPlantilla,
+        id_plantilla: plantilla.id_plantilla,
         id_proveedor: idProveedor ? Number(idProveedor) : null,
         tipo_contenedor: tipoContenedor
       })
@@ -151,6 +152,24 @@ function NewOrderForm({ onClose, onSubmit, templates, existingOrderNumbers, supp
                 )}
               </label>
             </div>
+            {templates.length > 1 && (
+              <fieldset className="mc-modes no-three">
+                <legend>Plantilla de proyección</legend>
+                <p className="us-help">Sus columnas y fórmulas se copian a la orden. Lo que cambies en la orden no cambia la plantilla.</p>
+                {templates.map((t) => (
+                  <label key={t.id_plantilla} className={`mc-mode${plantilla?.id_plantilla === t.id_plantilla ? ' is-selected' : ''}`}>
+                    <input
+                      type="radio"
+                      name="no-plantilla"
+                      checked={plantilla?.id_plantilla === t.id_plantilla}
+                      onChange={() => setIdPlantilla(t.id_plantilla)}
+                    />
+                    <span className="mc-mode-title">{t.nombre}</span>
+                    <span className="mc-mode-text">{t.descripcion || 'Columnas y fórmulas propias.'}</span>
+                  </label>
+                ))}
+              </fieldset>
+            )}
             <label>
               Descripción o campaña (opcional)
               <input
@@ -177,8 +196,8 @@ function NewOrderForm({ onClose, onSubmit, templates, existingOrderNumbers, supp
             </fieldset>
 
             <p className="pf-note">
-              Se creará {cleanNum || 'la orden'} en un contenedor de {contenedor?.toLowerCase()}, con{' '}
-              {proveedor ? `el proveedor ${proveedor}` : 'el proveedor por definir'}.
+              Se creará {cleanNum || 'la orden'} con la plantilla {plantilla?.nombre ?? ''}, en un contenedor de{' '}
+              {contenedor?.toLowerCase()}, con {proveedor ? `el proveedor ${proveedor}` : 'el proveedor por definir'}.
             </p>
 
             {errorMsg && (

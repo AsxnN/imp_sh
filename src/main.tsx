@@ -10,6 +10,11 @@ createRoot(document.getElementById('root')!).render(
     <ThemeProvider>
       <AuthProvider>
         <App />
+        {import.meta.env.MODE === 'pruebas' && (
+          <div className="env-pruebas" role="status">
+            Base de pruebas: los datos no son reales
+          </div>
+        )}
       </AuthProvider>
     </ThemeProvider>
   </StrictMode>,

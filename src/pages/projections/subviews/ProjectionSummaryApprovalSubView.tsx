@@ -7,6 +7,37 @@ import { OcErpEvidenceForm, OcErpEvidenceView, type OcErpDraft } from '../compon
 
 export type DecisionState = 'PENDIENTE' | 'CAMBIANDO' | 'APROBADO_100' | 'APROBADO_RECALCULO'
 
+type Modo = 'PALETIZADO' | 'PICKING_CAJA' | 'SERIALIZADO' | 'SUELTO_CAMPO'
+
+/** Equipos con serie y material suelto (fierro, cemento) no van en cajas ni en paletas. */
+const sinCaja = (m?: Modo) => m === 'SERIALIZADO' || m === 'SUELTO_CAMPO'
+
+/** Cajas, paletas completas y pucho de una cantidad según el modo del producto. */
+function empacar(cant: number, unidCaja: number, cajasPal: number, modo?: Modo) {
+  if (sinCaja(modo)) return { cajas: 0, paletas: 0, puchos: 0, puchoUnid: 0, bultos: 0 }
+  const uc = Math.max(1, unidCaja)
+  const cajas = Math.ceil(cant / uc)
+  // Por caja: se cuentan las cajas, no se arman paletas
+  if (modo === 'PICKING_CAJA') return { cajas, paletas: 0, puchos: 0, puchoUnid: 0, bultos: 0 }
+  const cp = Math.max(1, cajasPal)
+  const paletas = Math.floor(cajas / cp)
+  const puchos = cajas % cp
+  return { cajas, paletas, puchos, puchoUnid: Math.max(0, cant - paletas * cp * uc), bultos: paletas + (puchos > 0 ? 1 : 0) }
+}
+
+/** Texto bajo el nombre del producto: cómo viene empacado. */
+function descripcionEmpaque(row: ApprovedItemRow): string {
+  const modo = row.modo ?? 'PALETIZADO'
+  if (modo === 'SERIALIZADO') return `${row.sku}, equipo con número de serie`
+  if (modo === 'SUELTO_CAMPO') return `${row.sku}, suelto, se cuenta por ${(row.unidad_medida || 'unidad').toLowerCase()}`
+  if (modo === 'PICKING_CAJA') {
+    return row.empaque_pendiente ? `${row.sku}, por caja, empaque por definir` : `${row.sku}, ${row.unidades_por_caja} u por caja, sin paleta`
+  }
+  return row.empaque_pendiente
+    ? `${row.sku}, paletizado por definir`
+    : `${row.sku}, ${row.unidades_por_caja} u por caja, ${row.cajas_por_paleta} cajas por paleta`
+}
+
 export interface ApprovedItemRow {
   id_item: number
   id_producto: number | null
@@ -20,6 +51,12 @@ export interface ApprovedItemRow {
   cajas_proyectadas: number
   paletas_completas_proyectadas: number
   pucho_cajas_proyectadas: number
+  /** El producto aún no tiene unidades por caja o cajas por paleta: no se muestran cajas ni paletas inventadas. */
+  empaque_pendiente?: boolean
+  /** Cómo se maneja el producto (su categoría). Filas antiguas no lo tienen: se asume paletizado. */
+  modo?: Modo
+  /** Unidad en que se cuenta lo suelto (VARILLA, BOLSA…) */
+  unidad_medida?: string | null
 
   // Flujo interactivo de decisión y recálculo
   estado_decision: DecisionState
@@ -48,7 +85,15 @@ interface ProjectionSummaryApprovalSubViewProps {
   readOnly?: boolean
 }
 
-type ReglaProducto = { id_producto: number; sku: string; unidades_por_caja: number; cajas_por_paleta: number }
+type ReglaProducto = {
+  id_producto: number
+  sku: string
+  unidades_por_caja: number
+  cajas_por_paleta: number
+  pendiente: boolean
+  modo: Modo
+  unidad_medida: string | null
+}
 type ReglasCatalogo = { byId: Map<number, ReglaProducto>; byName: Map<string, ReglaProducto> }
 
 /** Regla de empaque del producto: por id y, si la fila no trae id, por nombre. */
@@ -60,25 +105,23 @@ function buscarRegla(reglas: ReglasCatalogo, idProducto: number | null | undefin
 function derivarEmpaque(row: ApprovedItemRow, unidCaja: number, cajasPal: number): ApprovedItemRow {
   const uc = Math.max(1, unidCaja)
   const cp = Math.max(1, cajasPal)
-  const cajasProy = Math.ceil(row.compra_proyectada / uc)
-  const cajasAprob = Math.ceil(row.cantidad_aprobada / uc)
-  const paletasAprob = Math.floor(cajasAprob / cp)
-  const puchoAprob = cajasAprob % cp
+  const proy = empacar(row.compra_proyectada, uc, cp, row.modo)
+  const aprob = empacar(row.cantidad_aprobada, uc, cp, row.modo)
   return {
     ...row,
     unidades_por_caja: uc,
     cajas_por_paleta: cp,
-    cajas_proyectadas: cajasProy,
-    paletas_completas_proyectadas: Math.floor(cajasProy / cp),
-    pucho_cajas_proyectadas: cajasProy % cp,
-    cajas_aprobadas: cajasAprob,
-    paletas_completas_aprobadas: paletasAprob,
-    pucho_cajas_aprobadas: puchoAprob,
-    pucho_unidades_aprobadas: Math.max(0, row.cantidad_aprobada - paletasAprob * cp * uc),
-    total_bultos_aprobados: paletasAprob + (puchoAprob > 0 ? 1 : 0),
-    cajas_calculadas_temp: cajasAprob,
-    paletas_calculadas_temp: paletasAprob,
-    puchos_calculados_temp: puchoAprob
+    cajas_proyectadas: proy.cajas,
+    paletas_completas_proyectadas: proy.paletas,
+    pucho_cajas_proyectadas: proy.puchos,
+    cajas_aprobadas: aprob.cajas,
+    paletas_completas_aprobadas: aprob.paletas,
+    pucho_cajas_aprobadas: aprob.puchos,
+    pucho_unidades_aprobadas: aprob.puchoUnid,
+    total_bultos_aprobados: aprob.bultos,
+    cajas_calculadas_temp: aprob.cajas,
+    paletas_calculadas_temp: aprob.paletas,
+    puchos_calculados_temp: aprob.puchos
   }
 }
 
@@ -110,11 +153,24 @@ export function ProjectionSummaryApprovalSubView({
       .getProductRules()
       .then(({ byId, byName }) => {
         if (!mounted) return
-        const convertir = (r: { id_producto: number; sku: string; modo: string; unidades_por_caja: number | null; cajas_por_paleta: number | null }): ReglaProducto => ({
+        const convertir = (r: {
+          id_producto: number
+          sku: string
+          modo: string
+          unidad_medida: string | null
+          unidades_por_caja: number | null
+          cajas_por_paleta: number | null
+        }): ReglaProducto => ({
           id_producto: r.id_producto,
           sku: r.sku,
+          modo: r.modo as Modo,
+          unidad_medida: r.unidad_medida,
           unidades_por_caja: r.unidades_por_caja || 1,
-          cajas_por_paleta: r.modo === 'PALETIZADO' ? r.cajas_por_paleta || 1 : 1
+          cajas_por_paleta: r.modo === 'PALETIZADO' ? r.cajas_por_paleta || 1 : 1,
+          // Solo falta empaque si el producto va en cajas y no se sabe cuántas unidades trae (o cómo va la paleta)
+          pendiente:
+            (r.modo === 'PALETIZADO' && (!r.unidades_por_caja || !r.cajas_por_paleta)) ||
+            (r.modo === 'PICKING_CAJA' && !r.unidades_por_caja)
         })
         setReglas({
           byId: new Map([...byId].map(([k, v]) => [k, convertir(v)])),
@@ -153,9 +209,16 @@ export function ProjectionSummaryApprovalSubView({
           // Aprobaciones guardadas sin id de producto quedaron con regla 1:1: se recalculan con la regla real.
           // Las cantidades y decisiones no cambian; solo cajas, paletas y pucho.
           const regla = buscarRegla(reglas, r.id_producto, r.nombre_producto)
-          if (!regla) return base
+          if (!regla) return reglas.byId.size > 0 ? { ...base, empaque_pendiente: true } : base
           return derivarEmpaque(
-            { ...base, id_producto: r.id_producto ?? regla.id_producto, sku: regla.sku },
+            {
+              ...base,
+              id_producto: r.id_producto ?? regla.id_producto,
+              sku: regla.sku,
+              empaque_pendiente: regla.pendiente,
+              modo: regla.modo,
+              unidad_medida: regla.unidad_medida
+            },
             regla.unidades_por_caja,
             regla.cajas_por_paleta
           )
@@ -170,16 +233,21 @@ export function ProjectionSummaryApprovalSubView({
       const prodId = calc.id_producto || regla?.id_producto || null
       const unidCaja = Math.max(1, regla?.unidades_por_caja ?? 1)
       const cajasPal = Math.max(1, regla?.cajas_por_paleta ?? 1)
+      const modo = regla?.modo
 
       const compraProy = calc.compra_sugerida
-      const cajasProy = Math.ceil(compraProy / unidCaja)
-      const palCompletasProy = Math.floor(cajasProy / cajasPal)
-      const puchoProy = cajasProy % cajasPal
+      const proy = empacar(compraProy, unidCaja, cajasPal, modo)
+      const cajasProy = proy.cajas
+      const palCompletasProy = proy.paletas
+      const puchoProy = proy.puchos
 
       return {
         id_item: calc.id_item,
         id_producto: prodId,
         sku: regla?.sku ?? '—',
+        empaque_pendiente: !regla || regla.pendiente,
+        modo,
+        unidad_medida: regla?.unidad_medida ?? null,
         nombre_producto: calc.nombre_producto,
         promedio_consumo: calc.promedio_final,
         stock_real: calc.stock_real,
@@ -194,8 +262,8 @@ export function ProjectionSummaryApprovalSubView({
         cajas_aprobadas: isOrderEmitted ? cajasProy : 0,
         paletas_completas_aprobadas: isOrderEmitted ? palCompletasProy : 0,
         pucho_cajas_aprobadas: isOrderEmitted ? puchoProy : 0,
-        pucho_unidades_aprobadas: isOrderEmitted ? puchoProy * unidCaja : 0,
-        total_bultos_aprobados: isOrderEmitted ? palCompletasProy + (puchoProy > 0 ? 1 : 0) : 0,
+        pucho_unidades_aprobadas: isOrderEmitted ? proy.puchoUnid : 0,
+        total_bultos_aprobados: isOrderEmitted ? proy.bultos : 0,
         estado_aprobacion: 'APROBADO_TOTAL',
         porcentaje_aprobado: isOrderEmitted ? 100 : 0,
         estado_decision: isOrderEmitted ? 'APROBADO_100' : 'PENDIENTE',
@@ -250,14 +318,8 @@ export function ProjectionSummaryApprovalSubView({
     const updated = rows.map((r) => {
       if (r.id_item !== idItem) return r
 
-      const unidCaja = Math.max(1, r.unidades_por_caja)
-      const cajasPal = Math.max(1, r.cajas_por_paleta)
       const cant = r.compra_proyectada
-      const cajas = Math.ceil(cant / unidCaja)
-      const paletas = Math.floor(cajas / cajasPal)
-      const puchos = cajas % cajasPal
-      const puchoUnid = puchos > 0 ? puchos * unidCaja : 0
-      const totalBultos = paletas + (puchos > 0 ? 1 : 0)
+      const { cajas, paletas, puchos, puchoUnid, bultos: totalBultos } = empacar(cant, r.unidades_por_caja, r.cajas_por_paleta, r.modo)
 
       return {
         ...r,
@@ -291,11 +353,7 @@ export function ProjectionSummaryApprovalSubView({
           r.cantidad_aprobada > 0 && r.estado_decision !== 'PENDIENTE'
             ? r.cantidad_aprobada
             : r.compra_proyectada
-        const unidCaja = Math.max(1, r.unidades_por_caja)
-        const cajasPal = Math.max(1, r.cajas_por_paleta)
-        const cajas = Math.ceil(currentQty / unidCaja)
-        const paletas = Math.floor(cajas / cajasPal)
-        const puchos = cajas % cajasPal
+        const { cajas, paletas, puchos } = empacar(currentQty, r.unidades_por_caja, r.cajas_por_paleta, r.modo)
 
         return {
           ...r,
@@ -339,11 +397,7 @@ export function ProjectionSummaryApprovalSubView({
         if (r.id_item !== idItem) return r
 
         const cant = Math.max(0, parseInt(r.cantidad_editable || '0', 10) || 0)
-        const unidCaja = Math.max(1, r.unidades_por_caja)
-        const cajasPal = Math.max(1, r.cajas_por_paleta)
-        const cajas = Math.ceil(cant / unidCaja)
-        const paletas = Math.floor(cajas / cajasPal)
-        const puchos = cajas % cajasPal
+        const { cajas, paletas, puchos } = empacar(cant, r.unidades_por_caja, r.cajas_por_paleta, r.modo)
 
         return {
           ...r,
@@ -362,13 +416,7 @@ export function ProjectionSummaryApprovalSubView({
       if (r.id_item !== idItem) return r
 
       const cant = Math.max(0, parseInt(r.cantidad_editable || '0', 10) || 0)
-      const unidCaja = Math.max(1, r.unidades_por_caja)
-      const cajasPal = Math.max(1, r.cajas_por_paleta)
-      const cajas = Math.ceil(cant / unidCaja)
-      const paletas = Math.floor(cajas / cajasPal)
-      const puchos = cajas % cajasPal
-      const puchoUnid = puchos > 0 ? puchos * unidCaja : 0
-      const totalBultos = paletas + (puchos > 0 ? 1 : 0)
+      const { cajas, paletas, puchos, puchoUnid, bultos: totalBultos } = empacar(cant, r.unidades_por_caja, r.cajas_por_paleta, r.modo)
 
       let estado: ApprovedItemRow['estado_aprobacion'] = 'APROBADO_TOTAL'
       if (cant === 0) {
@@ -420,12 +468,8 @@ export function ProjectionSummaryApprovalSubView({
   const handleApproveAll100 = () => {
     if (isOrderEmitted) return
     const updated = rows.map((r) => {
-      const unidCaja = Math.max(1, r.unidades_por_caja)
-      const cajasPal = Math.max(1, r.cajas_por_paleta)
       const cant = r.compra_proyectada
-      const cajas = Math.ceil(cant / unidCaja)
-      const paletas = Math.floor(cajas / cajasPal)
-      const puchos = cajas % cajasPal
+      const { cajas, paletas, puchos, puchoUnid, bultos } = empacar(cant, r.unidades_por_caja, r.cajas_por_paleta, r.modo)
       return {
         ...r,
         estado_decision: 'APROBADO_100' as DecisionState,
@@ -437,8 +481,8 @@ export function ProjectionSummaryApprovalSubView({
         cajas_aprobadas: cajas,
         paletas_completas_aprobadas: paletas,
         pucho_cajas_aprobadas: puchos,
-        pucho_unidades_aprobadas: puchos * unidCaja,
-        total_bultos_aprobados: paletas + (puchos > 0 ? 1 : 0),
+        pucho_unidades_aprobadas: puchoUnid,
+        total_bultos_aprobados: bultos,
         estado_aprobacion: 'APROBADO_TOTAL' as const,
         porcentaje_aprobado: 100,
         motivo_recorte: ''
@@ -482,6 +526,7 @@ export function ProjectionSummaryApprovalSubView({
     let totalBultos = 0
 
     let aprobadosCount = 0
+    let empaquePendiente = 0
 
     for (const r of rows) {
       totalProyectadas += r.compra_proyectada
@@ -489,10 +534,14 @@ export function ProjectionSummaryApprovalSubView({
       if (isApproved) {
         aprobadosCount++
         totalAprobadas += r.cantidad_aprobada
-        totalCajasAprobadas += r.cajas_aprobadas
-        totalPaletasCompletas += r.paletas_completas_aprobadas
-        totalPuchos += r.pucho_cajas_aprobadas
-        totalBultos += r.total_bultos_aprobados
+        if (r.empaque_pendiente) {
+          empaquePendiente++
+        } else {
+          totalCajasAprobadas += r.cajas_aprobadas
+          totalPaletasCompletas += r.paletas_completas_aprobadas
+          totalPuchos += r.pucho_cajas_aprobadas
+          totalBultos += r.total_bultos_aprobados
+        }
       }
     }
 
@@ -511,7 +560,8 @@ export function ProjectionSummaryApprovalSubView({
       totalCajasAprobadas,
       totalPaletasCompletas,
       totalPuchos,
-      totalBultos
+      totalBultos,
+      empaquePendiente
     }
   }, [rows])
 
@@ -519,6 +569,17 @@ export function ProjectionSummaryApprovalSubView({
   const allApproved = useMemo(() => {
     return rows.length > 0 && metrics.aprobadosCount === rows.length
   }, [rows, metrics.aprobadosCount])
+
+  // Productos que se compran sin saber aún cómo vienen paletizados: se aprueba la cantidad y el empaque se
+  // anota al llegar la mercadería, en el packing list (ahí se generan sus códigos de paleta)
+  const sinEmpaque = useMemo(
+    () =>
+      rows.filter((r) => {
+        const aprobado = r.estado_decision === 'APROBADO_100' || r.estado_decision === 'APROBADO_RECALCULO'
+        return r.empaque_pendiente && (aprobado ? r.cantidad_aprobada : r.compra_proyectada) > 0
+      }),
+    [rows]
+  )
 
   // Filtrado reactivo de filas
   const filteredRows = useMemo(() => {
@@ -577,15 +638,15 @@ export function ProjectionSummaryApprovalSubView({
         r.nombre_producto,
         r.promedio_consumo,
         r.stock_real,
-        r.unidades_por_caja,
-        r.cajas_por_paleta,
+        sinCaja(r.modo) ? '—' : r.empaque_pendiente ? 'Pendiente' : r.unidades_por_caja,
+        r.modo && r.modo !== 'PALETIZADO' ? '—' : r.empaque_pendiente ? 'Pendiente' : r.cajas_por_paleta,
         r.compra_proyectada,
         r.cantidad_aprobada,
         r.cantidad_aprobada - r.compra_proyectada,
         `${r.porcentaje_aprobado}%`,
-        r.cajas_aprobadas,
-        r.paletas_completas_aprobadas,
-        r.pucho_cajas_aprobadas,
+        r.empaque_pendiente ? '' : r.cajas_aprobadas,
+        r.empaque_pendiente ? '' : r.paletas_completas_aprobadas,
+        r.empaque_pendiente ? '' : r.pucho_cajas_aprobadas,
         r.estado_decision,
         r.motivo_recorte || (r.estado_decision === 'APROBADO_100' ? 'Aprobado conforme al 100%' : '')
       ])
@@ -695,7 +756,11 @@ export function ProjectionSummaryApprovalSubView({
         ? `Falta decidir ${metrics.pendientesCount} ${metrics.pendientesCount === 1 ? 'producto' : 'productos'}.`
         : !ocErpLista
           ? 'Falta el respaldo del ERP: registra el n.° de la orden de compra y sube su foto o PDF.'
-          : 'Se sube la orden de compra del ERP, se guardan las cantidades autorizadas, la orden pasa a tránsito con tu nombre como aprobador y se abre el packing list.'
+          : `Se sube la orden de compra del ERP, se guardan las cantidades autorizadas, la orden pasa a tránsito con tu nombre como aprobador y se abre el packing list.${
+              sinEmpaque.length > 0
+                ? ` ${sinEmpaque.map((r) => r.nombre_producto).join(', ')} se ${sinEmpaque.length === 1 ? 'aprueba' : 'aprueban'} sin empaque definido: cuando llegue el contenedor, anota su empaque en el packing list; si va en paletas, ahí se generan sus códigos.`
+                : ''
+            }`
 
   const paletas = (completas: number, puchoCajas: number) => (
     <>
@@ -779,7 +844,11 @@ export function ProjectionSummaryApprovalSubView({
         <div className="kpi">
           <dt className="kpi-label">Cajas aprobadas</dt>
           <dd className="kpi-value">{num(metrics.totalCajasAprobadas)}</dd>
-          <dd className="kpi-context">A transportar</dd>
+          <dd className="kpi-context">
+            {metrics.empaquePendiente > 0
+              ? `Sin contar ${metrics.empaquePendiente} ${metrics.empaquePendiente === 1 ? 'producto' : 'productos'} con empaque por definir`
+              : 'A transportar'}
+          </dd>
         </div>
         <div className="kpi">
           <dt className="kpi-label">Bultos</dt>
@@ -787,6 +856,7 @@ export function ProjectionSummaryApprovalSubView({
           <dd className="kpi-context">
             {num(metrics.totalPaletasCompletas)} paletas completas
             {metrics.totalPuchos > 0 ? ` y ${num(metrics.totalPuchos)} cajas en puchos` : ', sin puchos'}
+            {metrics.empaquePendiente > 0 ? '. Sus paletas se calculan al llegar, en el packing list' : ''}
           </dd>
         </div>
       </dl>
@@ -898,13 +968,33 @@ export function ProjectionSummaryApprovalSubView({
                     <th scope="row" className="mx-sticky-0 ap-name-col">
                       <span className="mp-main">{row.nombre_producto}</span>
                       <span className="mx-sub">
-                        {row.sku}, {row.unidades_por_caja} u por caja, {row.cajas_por_paleta} cajas por paleta
+                        {descripcionEmpaque(row)}
                       </span>
                     </th>
 
                     <td className="mx-num ap-g-proj">{num(row.compra_proyectada)}</td>
-                    <td className="mx-num ap-g-proj">{num(row.cajas_proyectadas)}</td>
-                    <td className="ap-g-proj ap-pal">{paletas(row.paletas_completas_proyectadas, row.pucho_cajas_proyectadas)}</td>
+                    {sinCaja(row.modo) ? (
+                      <td className="ap-g-proj ap-pal" colSpan={2}>
+                        <span className="mx-sub">{row.modo === 'SERIALIZADO' ? 'Sin cajas, se recibe por serie' : 'Sin cajas, se cuenta suelto'}</span>
+                      </td>
+                    ) : row.empaque_pendiente ? (
+                      <td className="ap-g-proj ap-pal" colSpan={2}>
+                        <span className="pf-level is-warning" title="Se anota al llegar la mercadería, en el packing list.">
+                          {row.modo === 'PICKING_CAJA' ? 'Empaque por definir' : 'Paletizado por definir'}
+                        </span>
+                      </td>
+                    ) : (
+                      <>
+                        <td className="mx-num ap-g-proj">{num(row.cajas_proyectadas)}</td>
+                        <td className="ap-g-proj ap-pal">
+                          {row.modo === 'PICKING_CAJA' ? (
+                            <span className="mx-sub">Sin paleta</span>
+                          ) : (
+                            paletas(row.paletas_completas_proyectadas, row.pucho_cajas_proyectadas)
+                          )}
+                        </td>
+                      </>
+                    )}
 
                     <td className="ap-g-dec ap-dec">
                       <span className={`pf-level ${estado.tone}`}>{estado.label}</span>
@@ -960,6 +1050,18 @@ export function ProjectionSummaryApprovalSubView({
                         <span className="mx-sub">Sin decidir</span>
                       )}
                     </td>
+                    {sinCaja(row.modo) ? (
+                      <td className="ap-g-ok ap-pal" colSpan={2}>
+                        {(isEditing || isApproved) && (
+                          <span className="mx-sub">{row.modo === 'SERIALIZADO' ? 'Una serie por equipo' : 'Se cuenta al llegar'}</span>
+                        )}
+                      </td>
+                    ) : row.empaque_pendiente ? (
+                      <td className="ap-g-ok ap-pal" colSpan={2}>
+                        {(isEditing || isApproved) && <span className="mx-sub">En el packing list</span>}
+                      </td>
+                    ) : (
+                      <>
                     <td className="mx-num ap-g-ok">
                       {isEditing
                         ? row.cajas_calculadas_temp !== undefined
@@ -970,7 +1072,9 @@ export function ProjectionSummaryApprovalSubView({
                           : ''}
                     </td>
                     <td className="ap-g-ok ap-pal">
-                      {isEditing
+                      {row.modo === 'PICKING_CAJA'
+                        ? (isEditing || isApproved) && <span className="mx-sub">Sin paleta</span>
+                        : isEditing
                         ? row.paletas_calculadas_temp !== undefined
                           ? paletas(row.paletas_calculadas_temp ?? 0, row.puchos_calculados_temp ?? 0)
                           : ''
@@ -978,6 +1082,8 @@ export function ProjectionSummaryApprovalSubView({
                           ? paletas(row.paletas_completas_aprobadas, row.pucho_cajas_aprobadas)
                           : ''}
                     </td>
+                      </>
+                    )}
                   </tr>
                 )
               })

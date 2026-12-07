@@ -82,9 +82,9 @@ export function ProductDetailModal({ product, onClose, onPackagingUpdated, onDel
   const [savingPacking, setSavingPacking] = useState(false)
   const [packingError, setPackingError] = useState<string | null>(null)
   const [formTipo, setFormTipo] = useState('CAJA')
-  const [formUnits, setFormUnits] = useState('1')
-  const [formBoxesLayer, setFormBoxesLayer] = useState('1')
-  const [formLayers, setFormLayers] = useState('1')
+  const [formUnits, setFormUnits] = useState('')
+  const [formBoxesLayer, setFormBoxesLayer] = useState('')
+  const [formLayers, setFormLayers] = useState('')
   const [formNotes, setFormNotes] = useState('')
   const [formLargo, setFormLargo] = useState('')
   const [formAncho, setFormAncho] = useState('')
@@ -260,9 +260,9 @@ export function ProductDetailModal({ product, onClose, onPackagingUpdated, onDel
 
   function openEditor() {
     setFormTipo(rule?.tipo_empaque || 'CAJA')
-    setFormUnits(String(rule?.unidades_por_caja ?? 1))
-    setFormBoxesLayer(String(rule?.cajas_por_camada ?? 1))
-    setFormLayers(String(rule?.numero_camadas ?? 1))
+    setFormUnits(String(rule?.unidades_por_caja ?? ''))
+    setFormBoxesLayer(String(rule?.cajas_por_camada ?? ''))
+    setFormLayers(String(rule?.numero_camadas ?? ''))
     setFormNotes(rule?.notas_armado ?? '')
     setFormLargo(rule?.largo_caja_cm ? String(rule.largo_caja_cm) : '')
     setFormAncho(rule?.ancho_caja_cm ? String(rule.ancho_caja_cm) : '')
@@ -599,7 +599,7 @@ export function ProductDetailModal({ product, onClose, onPackagingUpdated, onDel
                   </label>
                   <label>
                     Unidades por {formSingular}
-                    <input type="number" min="1" step="1" value={formUnits} onChange={(e) => setFormUnits(e.target.value)} required />
+                    <input type="number" min="0" step="1" value={formUnits} onChange={(e) => setFormUnits(e.target.value)} placeholder="Por definir" />
                   </label>
                   {usaPaleta && (
                     <>
@@ -607,20 +607,24 @@ export function ProductDetailModal({ product, onClose, onPackagingUpdated, onDel
                         {capitalizar(formPlural)} por fila
                         <input
                           type="number"
-                          min="1"
+                          min="0"
                           step="1"
                           value={formBoxesLayer}
                           onChange={(e) => setFormBoxesLayer(e.target.value)}
-                          required
+                          placeholder="Por definir"
                         />
                       </label>
                       <label>
                         Filas por paleta
-                        <input type="number" min="1" step="1" value={formLayers} onChange={(e) => setFormLayers(e.target.value)} required />
+                        <input type="number" min="0" step="1" value={formLayers} onChange={(e) => setFormLayers(e.target.value)} placeholder="Por definir" />
                       </label>
                     </>
                   )}
                 </div>
+                <p className="mp-hint">
+                  Si aún no sabes cómo viene paletizado, déjalo en blanco: queda como paletizado por definir. La orden se
+                  aprueba por cantidad y el empaque se anota al llegar, en su packing list.
+                </p>
 
                 <p className="mp-subhead">Medidas de cada {formSingular}</p>
                 <div className="mp-fields mp-fields-4">
@@ -678,14 +682,14 @@ export function ProductDetailModal({ product, onClose, onPackagingUpdated, onDel
         ) : !rule ? (
           /* ============================ SIN REGLA ============================ */
           <section className="pf-section pf-missing">
-            <h3 className="pf-section-title">Falta la regla de empaque</h3>
+            <h3 className="pf-section-title">{usaPaleta ? 'Paletizado por definir' : 'Empaque por definir'}</h3>
             <p className="pf-note-text">
-              Sin ella no se puede calcular cuántas {usaPaleta ? 'paletas' : 'cajas'} ocupa una orden ni recibir este
-              producto por paleta.
+              Aún no se sabe cómo viene, así que no se calcula cuántas {usaPaleta ? 'paletas' : 'cajas'} ocupa. Se anota
+              al llegar la mercadería, en el packing list de la orden (ahí se generan sus códigos), o aquí.
             </p>
             <div>
               <button className="button" type="button" onClick={openEditor}>
-                Asignar regla de empaque
+                Definir el empaque
               </button>
             </div>
           </section>
