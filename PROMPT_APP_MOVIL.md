@@ -76,7 +76,7 @@ Hay dos tipos de módulo:
 | Abastecimiento | Contenedores | **Crea** el registro de llegada en garita y **sube fotos** con la cámara (bucket `contenedores-fotos`); marca llegada y salida de cuadrilla y salida del contenedor. | `src/pages/containers/`, `containerService.ts` |
 | Abastecimiento | Recepciones RFID | Sube: orden `TRANSITO` con contenedor vinculado → producto → cada paleta leyendo el tag con `registrar_paleta_recepcion(...)`. Contador ciego. La liquidación queda en la web. | `src/pages/receptions/`, `orderReceptionService.ts` |
 | Almacén | Inventario | Sube: *Ingresar stock* (`registrar_ingreso_inventario`), *Ajustar conteo* (`ajustar_conteo_cajas`, `ajustar_stock_suelto`), *Ubicar paleta* (ver `locationService.assignPalletToCell`) y consulta de existencias. | `src/pages/inventory/` |
-| Almacén | Movimientos | Sube: *Mover o dar salida* leyendo el tag: despacho completo o retiro parcial con `ejecutar_movimiento_despacho(...)`, transferencia con `transferir_carga_entre_almacenes(...)`. Lee el cuerpo de cada RPC antes de usarla. | `src/pages/movements/` |
+| Almacén | Movimientos | Sube: *Mover o dar salida* leyendo el tag: despacho completo o retiro parcial con `ejecutar_movimiento_despacho(...)`, transferencia con `transferir_carga_entre_almacenes(...)`. Lee el cuerpo de cada RPC antes de usarla. Al terminar, **aviso por WhatsApp con foto de la cámara** (ver 7.4). | `src/pages/movements/`, `modals/WhatsAppReportModal.tsx` |
 | Almacén | Despachos de construcción | **Crea** despachos a una agencia con varios productos de la línea Construcción: `registrar_despacho_construccion(..., p_idempotency_key)`. | `src/pages/despachos/`, `despachoConstruccionService.ts` |
 | Almacén | Auditorías ERI | Sube: conteo de paletas por producto leyendo tags, con nota de cierre. | `src/pages/AuditsPage.tsx`, `auditService.ts` |
 | Catálogo | Maestros y empaque | **Crea** y edita productos (con su regla de empaque según el modo), categorías (con línea y modo), proveedores y agencias, uno por uno. La importación CSV/Excel queda en la web. | `src/pages/products/`, `agenciaService.ts` |
@@ -213,12 +213,45 @@ leer un tag).
 - **Movimientos › Mover o dar salida:** leer tag → tarjeta del producto → acción en botones grandes
   (*Despacho completo*, *Retiro parcial*, *Transferir*) → datos (paquetes a retirar con el pucho restante
   calculado, almacén destino o tipo de salida, documento) → confirmación con resumen antes de enviar.
+- **Aviso por WhatsApp al terminar un movimiento** (envío a sede, traslado o salida; igual que la web en
+  `src/pages/movements/modals/WhatsAppReportModal.tsx`):
+  - Solo se abre **después** de que la RPC del movimiento respondió bien (o quedó en la cola sin conexión). Si el
+    aviso falla o se cancela, el movimiento no cambia.
+  - Hoja inferior "Avisar el movimiento por WhatsApp" con el botón **"Tomar foto"** que abre la cámara trasera
+    (`expo-image-picker` `launchCameraAsync` o `expo-camera`). **Una sola foto**, con vista previa y
+    "Volver a tomar".
+  - El mensaje lleva solo estas dos líneas, sin título ni otros datos:
+    ```
+    Producto: Juego de cartas
+    Cantidad: 128 unidades
+    ```
+    Cantidad en enteros con separador de miles (es-PE); "1 unidad" en singular. Es la cantidad que se movió.
+  - Botón primario **"Enviar al grupo"** (igual que la web desde 1.52.0): reduce la foto a JPEG de máximo
+    1600 px y calidad 0.8 en base64 (`expo-image-manipulator`, `base64: true`) y llama a la Edge Function
+    `supabase.functions.invoke('aviso-whatsapp', { body: { producto, unidades, foto_base64, mimetype: 'image/jpeg' } })`
+    con la sesión del usuario. La función arma el mismo texto y lo publica con la foto en el grupo configurado
+    (Evolution API); la app no conoce el grupo ni ninguna clave. Mientras envía muestra "Enviando…"; si responde
+    bien, el botón queda en **"Enviado"** (deshabilitado, para no repetir) y aparece "Enviado al grupo de WhatsApp."
+    en `success`. Si falla, muestra el `error` que devuelve la función (por ejemplo "El servidor de WhatsApp no
+    responde…"); si el estado es 404 o no hay conexión: "El envío directo a WhatsApp aún no está configurado." o
+    "Sin conexión: comparte la foto por WhatsApp.". El aviso **no entra en la cola offline**.
+  - Secundario **"Compartir por WhatsApp"** (alternativa si falla el envío directo): comparte la foto con el texto
+    como pie para que el operario elija el grupo (por ejemplo `react-native-share` con `url` del archivo,
+    `message` y `social: WHATSAPP` / `shareSingle`; `Share` de React Native no adjunta archivos). Si WhatsApp
+    no está instalado, avisarlo. Botón de cierre "Ahora no" (o "Terminar" después de enviar).
+  - **La foto no se guarda en Supabase ni en ningún servidor**: la función solo la reenvía en memoria. En el
+    teléfono queda en la caché temporal mientras se envía o comparte y se borra al cerrar la hoja (`FileSystem.deleteAsync`). No se guarda en la galería.
+  - Sin registro del envío en la base por ahora.
 - **Despachos de construcción:** elegir agencia (buscador) → agregar productos de la línea Construcción con su
   cantidad, mostrando disponible y efecto ("quedan 30 u") en `textSecondary`, o en `danger` si no alcanza →
   revisar y "Registrar despacho". Al guardar, el número DC-AAAA-NNNNN en una tarjeta `success` suave.
 - **Contenedores:** pestañas "En patio" / "Salieron"; "Registrar llegada" con placa, n.º de contenedor,
   personal y fotos (cuadrícula de miniaturas, tope 10, tipo de foto). Las marcas de hora son botones grandes
   que, una vez registradas, muestran la hora en `success`.
+- **Fotos que se suben a Storage (contenedores, envíos de coolers): reducirlas antes de subir**, igual que la web
+  (`src/services/reducirFoto.ts`, desde 1.53.0) para no llenar el 1 GB del plan gratuito. Con
+  `expo-image-manipulator`: JPEG, lado mayor de **2400 px y calidad 0.85** para guía de remisión, precinto y placa
+  (hay que leer texto), y **1600 px y 0.8** para el resto. Si la foto ya es más chica que eso, subirla sin reducir.
 - **Auditorías ERI:** productos con estado *Pendiente* (`danger` suave) o *Auditado* (`success` suave); dentro,
   paletas esperadas con su ubicación que pasan de rojo a verde al leer su tag; cierre con nota obligatoria.
 - **Maestros y empaque:** pestañas Productos, Categorías, Proveedores, Agencias; listas con buscador y botón
@@ -236,3 +269,43 @@ leer un tag).
 - Verifica cada pantalla (typecheck y prueba en el equipo o emulador) antes de decir que está lista.
 - No hagas commit ni push sin que te lo pida.
 - Mantén un `CONTEXTO_APP_MOVIL.md` en este repositorio con pantallas, RPC usadas y un changelog con fecha.
+
+## 9. Actualizaciones para la app (lee esto si ya trabajaste antes en la app)
+
+Cambios de la web que la app debe tener. Revisa tu `CONTEXTO_APP_MOVIL.md` y aplica solo lo que falte.
+
+### 2026-12-13: envío directo a WhatsApp ya configurado en la base real (web 1.52.0)
+
+- La Edge Function `aviso-whatsapp` está publicada en el proyecto real `pzsxzzfrwpamjkyyjodj` y ya tiene sus
+  secretos, así que **"Enviar al grupo" envía de verdad** al grupo de WhatsApp del área.
+- El contrato no cambió: `supabase.functions.invoke('aviso-whatsapp', { body: { producto, unidades, foto_base64,
+  mimetype: 'image/jpeg' } })` con la sesión del usuario. Responde `{ ok: true }` o `{ error }` en español: muestra
+  ese texto tal cual. Errores posibles: 401 sin sesión, 400 datos inválidos, 413 foto muy pesada, 503 sin
+  configurar, 502 (clave rechazada, número no encontrado o WhatsApp no aceptó), 504 servidor sin respuesta.
+- **No pruebes con movimientos en la base real**: un movimiento cambia el stock real y el aviso llega al grupo
+  del área. Si necesitas probar, pídemelo.
+
+### 2026-12-13: reducir las fotos antes de subirlas a Storage (web 1.53.0)
+
+- La web ya no sube las fotos tal como salen del celular (2 a 5 MB): las reduce con
+  `src/services/reducirFoto.ts` para no llenar el 1 GB del plan gratuito de Supabase. La app debe hacer lo mismo
+  en **Contenedores** (bucket `contenedores-fotos`) y **envíos de Coolers** (bucket `coolers-fotos`).
+- Con `expo-image-manipulator` (ya instalado): JPEG, lado mayor máximo y calidad según el tipo de foto:
+
+  | Fotos | Lado mayor | Calidad |
+  |---|---|---|
+  | Contenedores `GUIA_REMISION`, `PRECINTO`, `PLACA_CAMION` (hay que leer texto) | 2400 px | 0.85 |
+  | Todas las demás de contenedores y las de coolers | 1600 px | 0.8 |
+
+- Si la foto ya es más chica que ese lado, no la agrandes. Sube el JPEG resultante con
+  `contentType: 'image/jpeg'` y extensión `.jpg` en la ruta. Las fotos ya subidas no se tocan.
+- La foto del aviso de WhatsApp sigue igual (1600 px, 0.8, sin subir a Storage).
+
+### Generar el APK
+
+- Después de estos cambios, genera un APK nuevo con el perfil `preview` de `eas.json` (`buildType: apk`):
+  `eas build -p android --profile preview`.
+- Antes, sube `expo.version` en `app.json` (por ejemplo a 1.1.0) y `expo.android.versionCode`, para que el APK
+  nuevo se instale encima del anterior sin desinstalarlo.
+- Verifica typecheck y lint antes del build, anota el cambio en el changelog de `CONTEXTO_APP_MOVIL.md` y dime el
+  enlace del build cuando termine. No hagas commit ni push sin que te lo pida.

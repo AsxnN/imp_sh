@@ -1,4 +1,13 @@
-import type { MovementLog } from './types'
+import type { MovementLog, TipoSalida } from './types'
+
+/** Tipos de salida fuera de la empresa, con su nombre para mostrar */
+export const TIPOS_SALIDA: { value: TipoSalida; label: string }[] = [
+  { value: 'VENTA_CLIENTE', label: 'Venta a cliente final' },
+  { value: 'DISTRIBUCION_EXTERNA', label: 'Entrega a transportista o tercero' },
+  { value: 'MERMA_EXTERNA', label: 'Merma o desecho' },
+  { value: 'DEVOLUCION_PROVEEDOR', label: 'Devolución a proveedor' },
+  { value: 'OTRO', label: 'Otro retiro' }
+]
 
 /**
  * Clase operativa de un asiento del kardex.

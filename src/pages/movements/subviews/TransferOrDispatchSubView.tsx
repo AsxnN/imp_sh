@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react'
 import type { PalletRecord } from '../../../types/locations'
 import type { DestinoSalida } from '../../../services/destinoSalidaService'
 import type { DestinationMode, TipoSalida, Warehouse } from '../types'
+import { TIPOS_SALIDA } from '../clasificacion'
 
 interface TransferOrDispatchSubViewProps {
   selectedWarehouse: Warehouse | null
@@ -31,14 +32,6 @@ interface TransferOrDispatchSubViewProps {
   executing: boolean
   onSubmit: (e: FormEvent) => void
 }
-
-const TIPOS_SALIDA: { value: TipoSalida; label: string }[] = [
-  { value: 'VENTA_CLIENTE', label: 'Venta a cliente final' },
-  { value: 'DISTRIBUCION_EXTERNA', label: 'Entrega a transportista o tercero' },
-  { value: 'MERMA_EXTERNA', label: 'Merma o desecho' },
-  { value: 'DEVOLUCION_PROVEEDOR', label: 'Devolución a proveedor' },
-  { value: 'OTRO', label: 'Otro retiro' }
-]
 
 const MOTIVOS_TRASLADO = [
   'Reposición de tienda',
@@ -509,7 +502,7 @@ export function TransferOrDispatchSubView({
               ? `Enviar a ${destinoSede?.nombre ?? 'la sede'}`
               : esFuera
                 ? esParcial
-                  ? `Registrar salida de ${num(unidades)} unidades`
+                  ? `Registrar salida de ${num(unidades)} ${unidades === 1 ? 'unidad' : 'unidades'}`
                   : 'Registrar salida'
                 : 'Transferir paleta'}
         </button>

@@ -20,6 +20,7 @@ import { TransferOrDispatchSubView } from './subviews/TransferOrDispatchSubView'
 import { ActivePalletsSubView } from './subviews/ActivePalletsSubView'
 import { MovementHistorySubView } from './subviews/MovementHistorySubView'
 import { MovementDetailModal } from './modals/MovementDetailModal'
+import { WhatsAppReportModal, type ReporteEnvio } from './modals/WhatsAppReportModal'
 
 export function MovementsPage({ onGoToDestinations }: { onBack?: () => void; onGoToDestinations?: () => void }) {
   const { profile } = useAuth()
@@ -52,6 +53,8 @@ export function MovementsPage({ onGoToDestinations }: { onBack?: () => void; onG
 
   // Modal de auditoría de detalle de movimiento
   const [inspectedMovement, setInspectedMovement] = useState<MovementLog | null>(null)
+  // Reporte por WhatsApp del último movimiento (prueba; la foto no se guarda)
+  const [reporteWhatsApp, setReporteWhatsApp] = useState<ReporteEnvio | null>(null)
 
   // Cargar almacenes activos
   async function loadWarehouses() {
@@ -195,6 +198,8 @@ export function MovementsPage({ onGoToDestinations }: { onBack?: () => void; onG
     setErrorMsg(null)
     setSuccessMsg(null)
 
+    const producto = currentPallet.producto?.nombre ?? 'Producto sin nombre'
+
     try {
       if (effectiveMode === 'INTERNAL') {
         // --- CASO A: TRANSFERENCIA ENTRE ÁREAS INTERNAS ---
@@ -222,6 +227,14 @@ export function MovementsPage({ onGoToDestinations }: { onBack?: () => void; onG
         }
 
         setSuccessMsg(msg)
+        setReporteWhatsApp({
+          producto,
+          unidades:
+            Number(res.unidades_transferidas) ||
+            Number(currentPallet.cantidad_actual) ||
+            Number(currentPallet.cantidad_paquetes) ||
+            1
+        })
       } else {
         // --- CASO B: ENVÍO A UNA SEDE (solo se anota) O SALIDA FUERA DE LA EMPRESA ---
         const esSede = effectiveMode === 'SEDE'
@@ -249,6 +262,7 @@ export function MovementsPage({ onGoToDestinations }: { onBack?: () => void; onG
         })
 
         setSuccessMsg(res.mensaje)
+        setReporteWhatsApp({ producto, unidades: units })
       }
 
       // Limpiar formulario y recargar datos de la sede
@@ -393,6 +407,7 @@ export function MovementsPage({ onGoToDestinations }: { onBack?: () => void; onG
       )}
 
       <MovementDetailModal movement={inspectedMovement} onClose={() => setInspectedMovement(null)} />
+      <WhatsAppReportModal reporte={reporteWhatsApp} onClose={() => setReporteWhatsApp(null)} />
     </section>
   )
 }

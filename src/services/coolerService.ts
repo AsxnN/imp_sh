@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase'
+import { FOTO_GENERAL, reducirFoto } from './reducirFoto'
 
 export const COOLERS_FOTOS_BUCKET = 'coolers-fotos'
 
@@ -77,10 +78,11 @@ export const coolerService = {
     try {
       for (const [i, f] of datos.fotos.entries()) {
         if (f.size > 10 * 1024 * 1024) throw new Error(`La foto ${f.name} pesa más de 10 MB.`)
-        const path = `envios/${datos.clave}/${i + 1}.${extension(f.type)}`
+        const foto = await reducirFoto(f, FOTO_GENERAL)
+        const path = `envios/${datos.clave}/${i + 1}.${extension(foto.type)}`
         const { error } = await supabase.storage
           .from(COOLERS_FOTOS_BUCKET)
-          .upload(path, f, { contentType: f.type || 'image/jpeg', upsert: true })
+          .upload(path, foto, { contentType: foto.type || 'image/jpeg', upsert: true })
         if (error) throw new Error(`No se pudo subir la foto ${i + 1}: ${error.message}`)
         paths.push(path)
       }

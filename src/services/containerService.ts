@@ -1,5 +1,6 @@
 import { supabase } from '../lib/supabase'
-import type { ContainerPhoto, ContainerRecord, NewContainerPayload, UpdateContainerPayload } from '../types/containers'
+import type { ContainerPhoto, ContainerPhotoType, ContainerRecord, NewContainerPayload, UpdateContainerPayload } from '../types/containers'
+import { FOTO_DOCUMENTO, FOTO_GENERAL, reducirFoto } from './reducirFoto'
 
 /**
  * MOD-07 Control de contenedores, guardado en Supabase (migración 202611190003).
@@ -70,6 +71,9 @@ function extension(mime: string) {
   return mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg'
 }
 
+/** Fotos donde hay que leer texto o números: se reducen menos */
+const TIPOS_DOCUMENTO: ContainerPhotoType[] = ['GUIA_REMISION', 'PRECINTO', 'PLACA_CAMION']
+
 /** Sube a Storage las fotos que llegan como data URL; las demás se dejan igual. */
 async function subirFotos(id_contenedor: number, fotos: ContainerPhoto[]): Promise<ContainerPhoto[]> {
   const salida: ContainerPhoto[] = []
@@ -90,8 +94,9 @@ async function subirFotos(id_contenedor: number, fotos: ContainerPhoto[]): Promi
       )
       continue
     }
-    const blob = await (await fetch(f.url)).blob()
-    if (blob.size > 10 * 1024 * 1024) throw new Error('La foto pesa más de 10 MB.')
+    const original = await (await fetch(f.url)).blob()
+    if (original.size > 10 * 1024 * 1024) throw new Error('La foto pesa más de 10 MB.')
+    const blob = await reducirFoto(original, TIPOS_DOCUMENTO.includes(f.tipo) ? FOTO_DOCUMENTO : FOTO_GENERAL)
     const path = `${id_contenedor}/${f.id}.${extension(blob.type)}`
     const { error } = await supabase.storage.from(CONTENEDORES_FOTOS_BUCKET).upload(path, blob, {
       contentType: blob.type || 'image/jpeg',

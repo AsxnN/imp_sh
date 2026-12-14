@@ -1,0 +1,18 @@
+# Puerta de entrada del servidor de avisos.
+# Solo publica la ruta que envía fotos con Evolution API; todo lo demás (panel, instancias, grupos) responde 404.
+# Cada envío además exige el token de la instancia en la cabecera "apikey".
+# Caddy saca y renueva solo el certificado HTTPS del DOMINIO (nombre DNS de la máquina de Azure).
+
+{$DOMINIO} {
+	@envio {
+		method POST
+		path /message/sendMedia/*
+	}
+	handle @envio {
+		reverse_proxy evolution-api:8080
+	}
+
+	handle {
+		respond "No encontrado" 404
+	}
+}
